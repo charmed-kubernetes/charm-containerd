@@ -50,7 +50,7 @@ def unpack_containerd_resource() -> Union[None, Path]:
     except FileNotFoundError:
         pass
     except OSError as e:
-        raise ResourceFailure(f"Failed to clear stale containerd resource: {e}")
+        raise ResourceFailure(f"Failed to clear stale containerd resource: {e}") from e
     return _unpack_archive(archive, unpack_path)
 
 
