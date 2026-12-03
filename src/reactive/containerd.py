@@ -107,7 +107,10 @@ def _resolve_config_version(version: typing.Tuple[int, int, int]) -> int:
     selected_version = int(config_version.removeprefix("v"))
     if selected_version == 1 and (1, 0, 0) <= version < (2, 0, 0):
         return selected_version
-    if selected_version == 2 and (1, 3, 0) <= version < (3, 0, 0):
+    # Containerd 2.x still supports config v2,
+    # but rejects the legacy registry.mirrors rendered by config_v2.toml
+    # So block v2 config on 2.x for this charm.
+    if selected_version == 2 and (1, 3, 0) <= version < (2, 0, 0):
         return selected_version
     raise ValueError(
         "config_version {!r} is incompatible with containerd {}".format(config_version, ".".join(map(str, version)))

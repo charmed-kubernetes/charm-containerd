@@ -48,7 +48,7 @@ def test_containerd_config_version_unsupported(version):
     "auto,config_version,containerd_version,selected_version",
     [
         (False, "v1", (1, 7, 30), 1),
-        (False, "v2", (2, 2, 1), 2),
+        (False, "v2", (1, 7, 30), 2),
         (False, "auto", (2, 2, 1), 3),
         (True, "v1", (2, 2, 1), 3),
         (True, "v2", (2, 2, 1), 3),
@@ -69,6 +69,7 @@ def test_resolve_config_version(is_state, config, auto, config_version, containe
     [
         ("v1", (2, 0, 0)),
         ("v2", (1, 2, 13)),
+        ("v2", (2, 0, 0)),
     ],
 )
 @mock.patch.object(containerd, "config")
