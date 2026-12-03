@@ -18,6 +18,8 @@ from charmhelpers.core.host import service_restart
 
 from charms.reactive import is_state, remove_state
 
+from charms.layer.containerd import installed_packages
+
 from reactive.containerd import CONTAINERD_PACKAGE, apt_packages, reinstall_containerd, install_nvidia_drivers
 
 
@@ -25,6 +27,11 @@ class ActionError(Exception):
     """Exception raised for action errors."""
 
     pass
+
+
+def _containerd_package():
+    """Return the installed containerd package, which is `containerd.io` if installed from a deb resource."""
+    return next(iter(installed_packages()), CONTAINERD_PACKAGE)
 
 
 def _gpu_packages():
@@ -40,7 +47,7 @@ def _package_list(containerd, gpu):
         raise ActionError("Must select at-least one of container and gpu")
 
     if containerd:
-        package_list += [CONTAINERD_PACKAGE]
+        package_list += [_containerd_package()]
 
     if gpu and _gpu_packages():
         package_list += _gpu_packages()
@@ -77,7 +84,7 @@ def _upgrade(containerd, gpu):
     upgrade_list = _dry_run(containerd, gpu)
     force_gpu_upgrade = False
     try:
-        pkg = CONTAINERD_PACKAGE
+        pkg = _containerd_package()
         if upgrade_list.get(f"{pkg}.upgrade-available"):
             if not reinstall_containerd():
                 raise ActionError("Failed to upgrade containerd")

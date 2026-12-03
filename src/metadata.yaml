@@ -25,53 +25,42 @@ provides:
     interface: untrusted-container-runtime
     scope: container
 resources:
-  containerd:
+  containerd-amd64:
     type: file
-    filename: containerd.tgz
+    filename: containerd-amd64.deb
     description: |-
-      containerd binary release
+      containerd .deb package for amd64
 
-      The charm will replace the binaries from
-      the distribution sources with the binaries from
-      this attached containerd release.
+      When non-empty, the charm installs this package with apt instead of the
+      containerd package from the Ubuntu archive. Either package is accepted:
+      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
+      An empty file selects the Ubuntu archive package.
 
-      Container releases can be downloaded from:
-      https://github.com/containerd/containerd/releases
+      Use build-resources.sh to fetch one, then
+      juju attach containerd containerd-amd64=containerd-amd64.deb
+  containerd-arm64:
+    type: file
+    filename: containerd-arm64.deb
+    description: |-
+      containerd .deb package for arm64
 
-      This tar.gz can either be an arch specific release
-      of containerd or an archive containing
-      multiple release archives in the top level
-      with the arch appropriate names.
+      When non-empty, the charm installs this package with apt instead of the
+      containerd package from the Ubuntu archive. Either package is accepted:
+      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
+      An empty file selects the Ubuntu archive package.
 
-      ex)
-      juju attach containerd containerd=containerd.tar.gz
+      Use build-resources.sh to fetch one, then
+      juju attach containerd containerd-arm64=containerd-arm64.deb
+  containerd-s390x:
+    type: file
+    filename: containerd-s390x.deb
+    description: |-
+      containerd .deb package for s390x
 
-      containerd.tar.gz (extracted)
-      └── bin
-          ├── ctr
-          ├── containerd-stress
-          ├── containerd-shim-runc-v2
-          ├── containerd-shim-runc-v1
-          ├── containerd-shim
-          └── containerd
+      When non-empty, the charm installs this package with apt instead of the
+      containerd package from the Ubuntu archive. Either package is accepted:
+      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
+      An empty file selects the Ubuntu archive package.
 
-        or
-
-      juju attach containerd containerd=containerd-multiarch.tar.gz
-      containerd-multiarch.tar.gz (extracted)
-      ├── containerd-1.6.10-linux-amd64.tar.gz (extracted)
-      │   └── bin
-      │       ├── ctr
-      │       ├── containerd-stress
-      │       ├── containerd-shim-runc-v2
-      │       ├── containerd-shim-runc-v1
-      │       ├── containerd-shim
-      │       └── containerd
-      └── containerd-1.6.10-linux-arm64.tar.gz (extracted)
-          └── bin
-              ├── ctr
-              ├── containerd-stress
-              ├── containerd-shim-runc-v2
-              ├── containerd-shim-runc-v1
-              ├── containerd-shim
-              └── containerd
+      Use build-resources.sh to fetch one, then
+      juju attach containerd containerd-s390x=containerd-s390x.deb

@@ -6,7 +6,7 @@ __pycache__/
 report/
 *.charm
 build-resources.tmp
-containerd-multiarch.tar.gz
+*.deb
 # beyond .gitignore files
 tests/
 *.pyc

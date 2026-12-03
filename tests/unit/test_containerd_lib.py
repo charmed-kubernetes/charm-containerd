@@ -1,5 +1,6 @@
 import pytest
 import subprocess
+from subprocess import CalledProcessError
 
 from charmhelpers.core.unitdata import kv
 from charmhelpers.core.hookenv import (
@@ -65,3 +66,123 @@ def test_can_mount_cgroup2(mock_check_output):
     with pytest.raises(FileNotFoundError):
         mock_check_output.side_effect = FileNotFoundError("mount")
         containerd.can_mount_cgroup2()
+
+
+DPKG_FIELDS = "Package: containerd.io\nVersion: 2.3.6-1~ubuntu.22.04~jammy\nArchitecture: amd64\n"
+
+
+@pytest.fixture
+def amd64():
+    """Run as an amd64 machine."""
+    with mock.patch.object(containerd, "arch", return_value="amd64"):
+        yield
+
+
+@pytest.fixture
+def deb_file(tmp_path):
+    """Provide a placeholder deb resource file."""
+    path = tmp_path / "containerd-amd64.deb"
+    path.write_bytes(b"deb")
+    return path
+
+
+@pytest.mark.usefixtures("amd64")
+@mock.patch.object(containerd, "check_output", return_value=DPKG_FIELDS)
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb(mock_resource_get, mock_check_output, deb_file):
+    """A valid deb for this arch is returned with the package it provides."""
+    mock_resource_get.return_value = str(deb_file)
+    assert containerd.resource_deb() == (deb_file, "containerd.io", "2.3.6-1~ubuntu.22.04~jammy")
+    mock_resource_get.assert_called_once_with("containerd-amd64")
+
+
+@pytest.mark.usefixtures("amd64")
+@mock.patch.object(containerd, "check_output")
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb_empty(mock_resource_get, mock_check_output, tmp_path):
+    """An empty resource selects the archive package."""
+    empty = tmp_path / "empty.deb"
+    empty.touch()
+    mock_resource_get.return_value = str(empty)
+    assert containerd.resource_deb() is None
+    mock_check_output.assert_not_called()
+
+
+@pytest.mark.usefixtures("amd64")
+@pytest.mark.parametrize(
+    "get, fields, error",
+    [
+        (RuntimeError("boom"), None, "Error fetching"),
+        (False, None, "Missing containerd-amd64"),
+        (True, CalledProcessError(1, "dpkg-deb"), "not a valid deb"),
+        (True, DPKG_FIELDS.replace("containerd.io", "docker-ce"), "provides docker-ce"),
+        (True, DPKG_FIELDS.replace("amd64", "arm64"), "built for arm64"),
+    ],
+)
+@mock.patch.object(containerd, "check_output")
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb_rejected(mock_resource_get, mock_check_output, get, fields, error, deb_file):
+    """Resources which can't be installed are reported rather than half-installed."""
+    mock_resource_get.side_effect = get if isinstance(get, Exception) else None
+    mock_resource_get.return_value = str(deb_file) if get is True else get
+    mock_check_output.side_effect = fields if isinstance(fields, Exception) else None
+    mock_check_output.return_value = fields
+    with pytest.raises(containerd.ResourceFailure, match=error):
+        containerd.resource_deb()
+
+
+@mock.patch.object(containerd, "check_output")
+def test_installed_version(mock_check_output):
+    """Only fully installed packages have a version."""
+    mock_check_output.return_value = "ii 1.7.12-0ubuntu4"
+    assert containerd.installed_version("containerd") == "1.7.12-0ubuntu4"
+    mock_check_output.return_value = "rc 1.7.12-0ubuntu4"
+    assert containerd.installed_version("containerd") is None
+    mock_check_output.side_effect = CalledProcessError(1, "dpkg-query")
+    assert containerd.installed_version("containerd") is None
+
+
+@mock.patch.object(containerd, "installed_version", side_effect=lambda pkg: "1" if pkg == "containerd.io" else None)
+def test_installed_packages(_installed_version):
+    """Both package names are considered."""
+    assert containerd.installed_packages() == ["containerd.io"]
+
+
+@mock.patch.object(containerd, "Path")
+@mock.patch.object(containerd, "run")
+def test_remove_unowned_legacy_binaries(mock_run, mock_path, tmp_path):
+    """Only legacy binaries which no package owns are removed."""
+    for name in containerd.LEGACY_RESOURCE_BINARIES:
+        (tmp_path / name).touch()
+    (tmp_path / "containerd-stress").unlink()  # not present at all
+    (tmp_path / "ctr").unlink()
+    (tmp_path / "ctr").symlink_to(tmp_path / "gone")  # dangling symlinks are files too
+    mock_path.side_effect = lambda _dir, name: tmp_path / name
+    owned = {tmp_path / "containerd", tmp_path / "containerd-shim-runc-v2"}
+    mock_run.side_effect = lambda cmd, **_: mock.Mock(returncode=0 if cmd[-1] in owned else 1)
+
+    removed = containerd.remove_unowned_legacy_binaries()
+
+    assert sorted(p.name for p in removed) == ["containerd-shim", "containerd-shim-runc-v1", "ctr"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["containerd", "containerd-shim-runc-v2"]
+
+
+def test_remove_legacy_unpack_dir(tmp_path, monkeypatch):
+    """The old unpack dir is removed, and its absence is fine."""
+    monkeypatch.setenv("CHARM_DIR", str(tmp_path))
+    containerd.remove_legacy_unpack_dir()
+    stale = tmp_path / "resources" / "containerd" / "amd64" / "bin"
+    stale.mkdir(parents=True)
+    containerd.remove_legacy_unpack_dir()
+    assert not (tmp_path / "resources" / "containerd").exists()
+    assert (tmp_path / "resources").exists()
+
+
+@mock.patch.object(containerd, "check_output", return_value=b"arm64\n")
+def test_arch(mock_check_output):
+    """The dpkg architecture is reported and cached."""
+    containerd.arch.cache_clear()
+    assert containerd.arch() == "arm64"
+    assert containerd.arch() == "arm64"
+    mock_check_output.assert_called_once_with(["dpkg", "--print-architecture"])
+    containerd.arch.cache_clear()

@@ -1,12 +1,34 @@
 import os
+import shutil
 import traceback
 
 from charmhelpers.core import hookenv, unitdata
 from charmhelpers.core.hookenv import resource_get, log
 from functools import lru_cache
 from pathlib import Path
-from subprocess import check_call, check_output, CalledProcessError
-from typing import Union
+from subprocess import check_output, run, CalledProcessError, DEVNULL
+from typing import List, NamedTuple, Optional
+
+# Ubuntu archive package, and Docker's apt repository package which can be attached as a resource.
+PACKAGES = ("containerd", "containerd.io")
+
+# Files the former tarball resource copied over the packaged binaries.
+LEGACY_RESOURCE_BINARIES = (
+    "containerd",
+    "containerd-shim",
+    "containerd-shim-runc-v1",
+    "containerd-shim-runc-v2",
+    "containerd-stress",
+    "ctr",
+)
+
+
+class Deb(NamedTuple):
+    """A local .deb file and the package it provides."""
+
+    path: Path
+    package: str
+    version: str
 
 
 @lru_cache()
@@ -32,50 +54,63 @@ def can_mount_cgroup2() -> bool:
     return "type cgroup2" in stdout
 
 
-def unpack_containerd_resource() -> Union[None, Path]:
-    """Unpack containerd resource and provide pathh to parent directory."""
+def resource_deb() -> Optional[Deb]:
+    """Return the validated containerd .deb resource for this arch, or None if the resource is empty."""
+    name = f"containerd-{arch()}"
     try:
-        archive = resource_get("containerd")
+        path = resource_get(name)
     except Exception:
-        raise ResourceFailure("Error fetching the containerd resource.")
+        raise ResourceFailure(f"Error fetching the {name} resource.")
 
-    if not archive:
-        raise ResourceFailure("Missing containerd resource.")
+    if not path:
+        raise ResourceFailure(f"Missing {name} resource.")
 
-    charm_dir = os.getenv("CHARM_DIR")
-    unpack_path = Path(charm_dir, "resources", "containerd")
-    return _unpack_archive(archive, unpack_path)
-
-
-def _unpack_archive(archive, unpack_path):
-    unpack_path.mkdir(exist_ok=True, parents=True)
-    archive = Path(archive)
-    filesize = archive.stat().st_size
-    if filesize == 0:
+    path = Path(path)
+    if path.stat().st_size == 0:
         return None
-    if filesize < 10000000:
-        raise ResourceFailure("Incomplete containerd resource")
-    check_call(["tar", "xfz", archive, "-C", unpack_path])
-    return _collect_resource_bins(unpack_path)
+
+    try:
+        out = check_output(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"], text=True, stderr=DEVNULL)
+    except CalledProcessError:
+        raise ResourceFailure(f"The {name} resource is not a valid deb")
+    fields = dict(line.split(": ", 1) for line in out.splitlines())
+    if fields["Package"] not in PACKAGES:
+        raise ResourceFailure(f"The {name} resource provides {fields['Package']}, expected {' or '.join(PACKAGES)}")
+    if fields["Architecture"] not in (arch(), "all"):
+        raise ResourceFailure(f"The {name} resource is built for {fields['Architecture']}")
+    return Deb(path, fields["Package"], fields["Version"])
 
 
-def _collect_resource_bins(unpack_path):
-    for arch_based in unpack_path.glob("./*.tar.gz"):
-        if arch() in arch_based.name:
-            unpack_path = unpack_path / arch()
-            return _unpack_archive(arch_based, unpack_path)
-    bins = list(unpack_path.glob("bin/*"))
-    if not bins:
-        raise ResourceFailure("containerd resource didn't contain any binaries")
-    for bin in bins:
-        if bin.name in ["containerd-shim", "containerd-stress"]:
-            continue  # some bins cannot run with -v
-        try:
-            check_call([bin, "-v"])
-        except CalledProcessError:
-            msg = f"containerd resource binary {bin.name} failed a version check"
-            raise ResourceFailure(msg)
-    return unpack_path / "bin"
+def installed_version(package: str) -> Optional[str]:
+    """Return the installed version of a package, or None if it isn't installed."""
+    try:
+        out = check_output(["dpkg-query", "-W", "-f=${db:Status-Abbrev}${Version}", package], text=True, stderr=DEVNULL)
+    except CalledProcessError:
+        return None
+    return out[3:] if out.startswith("ii ") else None
+
+
+def installed_packages() -> List[str]:
+    """Return the containerd packages which are currently installed."""
+    return [pkg for pkg in PACKAGES if installed_version(pkg)]
+
+
+def remove_unowned_legacy_binaries() -> List[Path]:
+    """Remove binaries copied to /usr/bin by the former tarball resource which no package owns."""
+    removed = []
+    for name in LEGACY_RESOURCE_BINARIES:
+        path = Path("/usr/bin", name)
+        if not path.is_file() and not path.is_symlink():
+            continue
+        if run(["dpkg-query", "-S", path], stdout=DEVNULL, stderr=DEVNULL).returncode != 0:
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
+def remove_legacy_unpack_dir():
+    """Remove the directory the former tarball resource was unpacked into."""
+    shutil.rmtree(Path(os.environ["CHARM_DIR"], "resources", "containerd"), ignore_errors=True)
 
 
 def get_sandbox_image():
