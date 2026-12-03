@@ -1,5 +1,6 @@
 import os
 import shutil
+import tarfile
 import traceback
 
 from charmhelpers.core import hookenv, unitdata
@@ -54,31 +55,59 @@ def can_mount_cgroup2() -> bool:
     return "type cgroup2" in stdout
 
 
-def resource_deb() -> Optional[Deb]:
-    """Return the validated containerd .deb resource for this arch, or None if the resource is empty."""
-    name = f"containerd-{arch()}"
+def _extract_deb_from_archive(archive: Path) -> Path:
+    """Extract the matching architecture .deb from a multiarch tarball into a clean directory."""
+    target_arch = arch()
+    extract_dir = Path(os.environ["CHARM_DIR"], "resources", "containerd-deb")
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
     try:
-        path = resource_get(name)
+        with tarfile.open(archive, "r:*") as tar:
+            members = [m for m in tar.getmembers() if m.isfile() and m.name.endswith(".deb")]
+            matched = next((m for m in members if target_arch in Path(m.name).name), None)
+            if not matched:
+                raise ResourceFailure(f"The containerd resource archive does not contain a .deb for {target_arch}")
+            dest = extract_dir / Path(matched.name).name
+            src = tar.extractfile(matched)
+            if src is None:
+                raise ResourceFailure(f"Unable to read {matched.name} from the containerd resource archive")
+            with src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            return dest
+    except tarfile.TarError:
+        raise ResourceFailure("The containerd resource is not a valid deb or tar archive")
+
+
+def resource_deb() -> Optional[Deb]:
+    """Return the validated containerd .deb for this arch from the containerd resource, or None if empty."""
+    try:
+        path = resource_get("containerd")
     except Exception:
-        raise ResourceFailure(f"Error fetching the {name} resource.")
+        raise ResourceFailure("Error fetching the containerd resource.")
 
     if not path:
-        raise ResourceFailure(f"Missing {name} resource.")
+        raise ResourceFailure("Missing containerd resource.")
 
     path = Path(path)
     if path.stat().st_size == 0:
         return None
 
+    if tarfile.is_tarfile(path):
+        path = _extract_deb_from_archive(path)
+
     try:
         out = check_output(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"], text=True, stderr=DEVNULL)
     except CalledProcessError:
-        raise ResourceFailure(f"The {name} resource is not a valid deb")
-    fields = dict(line.split(": ", 1) for line in out.splitlines())
-    if fields["Package"] not in PACKAGES:
-        raise ResourceFailure(f"The {name} resource provides {fields['Package']}, expected {' or '.join(PACKAGES)}")
-    if fields["Architecture"] not in (arch(), "all"):
-        raise ResourceFailure(f"The {name} resource is built for {fields['Architecture']}")
-    return Deb(path, fields["Package"], fields["Version"])
+        raise ResourceFailure("The containerd resource is not a valid deb")
+    fields = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
+    package, version, deb_arch = fields.get("Package"), fields.get("Version"), fields.get("Architecture")
+    if not (package and version and deb_arch):
+        raise ResourceFailure("The containerd resource is missing required control fields")
+    if package not in PACKAGES:
+        raise ResourceFailure(f"The containerd resource provides {package}, expected {' or '.join(PACKAGES)}")
+    if deb_arch not in (arch(), "all"):
+        raise ResourceFailure(f"The containerd resource is built for {deb_arch}")
+    return Deb(path, package, version)
 
 
 def installed_version(package: str) -> Optional[str]:
@@ -87,7 +116,7 @@ def installed_version(package: str) -> Optional[str]:
         out = check_output(["dpkg-query", "-W", "-f=${db:Status-Abbrev}${Version}", package], text=True, stderr=DEVNULL)
     except CalledProcessError:
         return None
-    return out[3:] if out.startswith("ii ") else None
+    return out[3:] if out[:3] in ("ii ", "hi ") else None
 
 
 def installed_packages() -> List[str]:
@@ -111,6 +140,11 @@ def remove_unowned_legacy_binaries() -> List[Path]:
 def remove_legacy_unpack_dir():
     """Remove the directory the former tarball resource was unpacked into."""
     shutil.rmtree(Path(os.environ["CHARM_DIR"], "resources", "containerd"), ignore_errors=True)
+
+
+def remove_extracted_deb_dir():
+    """Remove the directory where the .deb from the multiarch resource archive is extracted."""
+    shutil.rmtree(Path(os.environ["CHARM_DIR"], "resources", "containerd-deb"), ignore_errors=True)
 
 
 def get_sandbox_image():

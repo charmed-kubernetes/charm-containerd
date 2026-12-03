@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the containerd .deb resources, one per arch, as containerd-<arch>.deb.
+# Fetch the containerd .deb packages for each arch and bundle them into containerd-multiarch.tgz.
 #
 # Upstream does not publish .debs, so the exact VERSION is looked up through apt (signature and
 # hash verified) in the Ubuntu archive (package `containerd`) first, then in Docker's apt
@@ -16,6 +16,7 @@ temp_dir="$(readlink -f build-resources.tmp)"
 rm -rf "$temp_dir"
 mkdir "$temp_dir"
 trap 'rm -rf "$temp_dir"' EXIT
+mkdir "$temp_dir/debs"
 
 docker_key="$temp_dir/docker.asc"
 wget -q -O "$docker_key" https://download.docker.com/linux/ubuntu/gpg
@@ -28,7 +29,8 @@ fetch_deb() {
     echo "$sources" > "$root/sources.list"
     local apt=(-o "Dir::State=$root" -o "Dir::State::status=/dev/null" -o "Dir::Cache=$root/cache"
                -o "Dir::Etc::sourcelist=$root/sources.list" -o "Dir::Etc::sourceparts=/dev/null"
-               -o "APT::Architecture=$arch" -o "Debug::NoLocking=1")
+               -o "APT::Architecture=$arch" -o "Debug::NoLocking=1"
+               -o "Acquire::Languages=none" -o "Acquire::IndexTargets::deb::Contents-deb::DefaultEnabled=false")
     apt-get "${apt[@]}" update || exit 1
     local version
     version="$(apt-cache "${apt[@]}" madison "$package" \
@@ -52,5 +54,6 @@ $ubuntu $SERIES-security main universe"
     (cd "$temp_dir/$arch"
      fetch_deb "$arch" ubuntu "$ubuntu_sources" containerd ||
          fetch_deb "$arch" docker "$docker_sources" containerd.io)
-    mv "$temp_dir/$arch"/*.deb "containerd-$arch.deb"
+    mv "$temp_dir/$arch"/*.deb "$temp_dir/debs/containerd-$arch.deb"
 done
+tar -czvf containerd-multiarch.tgz -C "$temp_dir/debs" .

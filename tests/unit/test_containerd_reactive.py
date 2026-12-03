@@ -883,10 +883,33 @@ def test_reinstall_containerd_replaces_legacy_binaries(apt):
 
 
 def test_install_containerd_blocks_on_bad_resource(apt):
-    """A resource which cannot be used blocks the unit before anything is installed."""
+    """A resource which cannot be used blocks the unit and survives charm_status atexit."""
     apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("Missing containerd-amd64 resource.")
     with mock.patch.object(containerd, "config_changed") as config_changed:
         containerd.install_containerd()
     containerd.status.blocked.assert_called_with("Missing containerd-amd64 resource.")
     apt.install.assert_not_called()
     config_changed.assert_not_called()
+
+    containerd.status.blocked.reset_mock()
+    with mock.patch.object(containerd, "_check_containerd", return_value=b"Version: 2.3.6"):
+        containerd.charm_status()
+    containerd.status.blocked.assert_called_once_with("Missing containerd-amd64 resource.")
+    containerd.DB.unset("resource-error")
+
+
+def test_upgrade_charm_blocks_on_bad_resource_and_clears_on_recovery(apt):
+    """A bad resource on upgrade_charm blocks without reconfiguring, and clears once fixed."""
+    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("The containerd-amd64 resource is not a valid deb")
+    with mock.patch.object(containerd, "config_changed") as config_changed:
+        containerd.upgrade_charm()
+    containerd.status.blocked.assert_called_with("The containerd-amd64 resource is not a valid deb")
+    config_changed.assert_not_called()
+    assert containerd.DB.get("resource-error") == "The containerd-amd64 resource is not a valid deb"
+
+    apt.lib.resource_deb.side_effect = None
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_version.return_value = "2.3.6-1"
+    apt.lib.installed_packages.return_value = ["containerd.io"]
+    containerd.reinstall_containerd(if_changed=True)
+    assert containerd.DB.get("resource-error") is None

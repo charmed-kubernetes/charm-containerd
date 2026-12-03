@@ -93,7 +93,7 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
 
     build_script = Path.cwd() / "build-resources.sh"
     resources = await ops_test.build_resources(build_script, with_sudo=False)
-    expected_resources = {"containerd-amd64", "containerd-arm64"}
+    expected_resources = {"containerd-multiarch"}
 
     with monkeypatch.context() as patch:
         patch.setenv("VERSION", CONTAINERD_V1_VERSION)

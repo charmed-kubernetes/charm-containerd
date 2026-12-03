@@ -4,9 +4,7 @@ applications:
     charm: {{charm}}
     channel: null
     resources:
-      containerd-amd64: {{containerd_amd64|default("0")}}
-      containerd-arm64: {{containerd_arm64|default("0")}}
-      containerd-s390x: {{containerd_s390x|default("0")}}
+      containerd: {{containerd_multiarch|default("0")}}
     options:
       disable-juju-proxy: "true"
   docker-registry:

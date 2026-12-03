@@ -1,5 +1,7 @@
+import io
 import pytest
 import subprocess
+import tarfile
 from subprocess import CalledProcessError
 
 from charmhelpers.core.unitdata import kv
@@ -90,10 +92,66 @@ def deb_file(tmp_path):
 @mock.patch.object(containerd, "check_output", return_value=DPKG_FIELDS)
 @mock.patch.object(containerd, "resource_get")
 def test_resource_deb(mock_resource_get, mock_check_output, deb_file):
-    """A valid deb for this arch is returned with the package it provides."""
+    """A valid single-arch deb is returned directly with the package it provides."""
     mock_resource_get.return_value = str(deb_file)
     assert containerd.resource_deb() == (deb_file, "containerd.io", "2.3.6-1~ubuntu.22.04~jammy")
-    mock_resource_get.assert_called_once_with("containerd-amd64")
+    mock_resource_get.assert_called_once_with("containerd")
+
+
+@pytest.mark.usefixtures("amd64")
+@mock.patch.object(containerd, "check_output", return_value=DPKG_FIELDS)
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb_from_multiarch_archive(mock_resource_get, mock_check_output, tmp_path, monkeypatch):
+    """A multiarch tgz resource extracts the matching arch .deb and validates it."""
+    monkeypatch.setenv("CHARM_DIR", str(tmp_path))
+    archive = tmp_path / "containerd-multiarch.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, data in [("containerd-amd64.deb", b"amd64deb"), ("containerd-arm64.deb", b"arm64deb")]:
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    mock_resource_get.return_value = str(archive)
+
+    deb = containerd.resource_deb()
+    assert deb.package == "containerd.io"
+    assert deb.version == "2.3.6-1~ubuntu.22.04~jammy"
+    assert deb.path == tmp_path / "resources" / "containerd-deb" / "containerd-amd64.deb"
+    assert deb.path.read_bytes() == b"amd64deb"
+    containerd.remove_extracted_deb_dir()
+    assert not (tmp_path / "resources" / "containerd-deb").exists()
+
+
+@pytest.mark.usefixtures("amd64")
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb_archive_errors(mock_resource_get, tmp_path, monkeypatch):
+    """Multiarch archives missing the host arch or unreadable members fail cleanly."""
+    monkeypatch.setenv("CHARM_DIR", str(tmp_path))
+    archive = tmp_path / "containerd-multiarch.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo(name="containerd-arm64.deb")
+        info.size = 3
+        tar.addfile(info, io.BytesIO(b"deb"))
+    mock_resource_get.return_value = str(archive)
+    with pytest.raises(containerd.ResourceFailure, match="does not contain a .deb for amd64"):
+        containerd.resource_deb()
+
+    with (
+        mock.patch.object(containerd.tarfile, "is_tarfile", return_value=True),
+        mock.patch.object(containerd.tarfile, "open", side_effect=tarfile.TarError("corrupt")),
+    ):
+        with pytest.raises(containerd.ResourceFailure, match="not a valid deb or tar archive"):
+            containerd.resource_deb()
+
+    with (
+        mock.patch.object(containerd.tarfile, "is_tarfile", return_value=True),
+        mock.patch.object(containerd.tarfile, "open") as mock_open,
+    ):
+        member = tarfile.TarInfo(name="containerd-amd64.deb")
+        tar_ctx = mock_open.return_value.__enter__.return_value
+        tar_ctx.getmembers.return_value = [member]
+        tar_ctx.extractfile.return_value = None
+        with pytest.raises(containerd.ResourceFailure, match="Unable to read"):
+            containerd.resource_deb()
 
 
 @pytest.mark.usefixtures("amd64")
@@ -113,8 +171,9 @@ def test_resource_deb_empty(mock_resource_get, mock_check_output, tmp_path):
     "get, fields, error",
     [
         (RuntimeError("boom"), None, "Error fetching"),
-        (False, None, "Missing containerd-amd64"),
+        (False, None, "Missing containerd"),
         (True, CalledProcessError(1, "dpkg-deb"), "not a valid deb"),
+        (True, "Package: containerd.io\n", "missing required control fields"),
         (True, DPKG_FIELDS.replace("containerd.io", "docker-ce"), "provides docker-ce"),
         (True, DPKG_FIELDS.replace("amd64", "arm64"), "built for arm64"),
     ],
@@ -136,6 +195,8 @@ def test_installed_version(mock_check_output):
     """Only fully installed packages have a version."""
     mock_check_output.return_value = "ii 1.7.12-0ubuntu4"
     assert containerd.installed_version("containerd") == "1.7.12-0ubuntu4"
+    mock_check_output.return_value = "hi 2.3.6-1~ubuntu.22.04~jammy"
+    assert containerd.installed_version("containerd.io") == "2.3.6-1~ubuntu.22.04~jammy"
     mock_check_output.return_value = "rc 1.7.12-0ubuntu4"
     assert containerd.installed_version("containerd") is None
     mock_check_output.side_effect = CalledProcessError(1, "dpkg-query")

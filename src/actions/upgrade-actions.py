@@ -64,15 +64,16 @@ def _dry_run(containerd, gpu):
         if name not in search:
             raise ActionError(f"Package '{name}' not found in apt.")
 
+    containerd_pkg = _containerd_package()
     result = {}
     for name, pkg in search.items():
+        key = CONTAINERD_PACKAGE if name == containerd_pkg else name
         current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
         # there could be a package not install with a current version, assume it needs updating?
         available, installed = map(PkgVersion, (pkg.version, current_ver))
-        result[f"{name}.available"] = available.version
-        result[f"{name}.installed"] = installed.version
-        result[f"{name}.upgrade-available"] = available > installed
-
+        result[f"{key}.available"] = available.version
+        result[f"{key}.installed"] = installed.version
+        result[f"{key}.upgrade-available"] = available > installed
     return result
 
 
@@ -84,7 +85,7 @@ def _upgrade(containerd, gpu):
     upgrade_list = _dry_run(containerd, gpu)
     force_gpu_upgrade = False
     try:
-        pkg = _containerd_package()
+        pkg = CONTAINERD_PACKAGE
         if upgrade_list.get(f"{pkg}.upgrade-available"):
             if not reinstall_containerd():
                 raise ActionError("Failed to upgrade containerd")

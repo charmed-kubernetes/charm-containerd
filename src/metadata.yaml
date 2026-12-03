@@ -25,42 +25,20 @@ provides:
     interface: untrusted-container-runtime
     scope: container
 resources:
-  containerd-amd64:
+  containerd:
     type: file
-    filename: containerd-amd64.deb
+    filename: containerd.tgz
     description: |-
-      containerd .deb package for amd64
+      containerd .deb release (single arch .deb or multiarch .tgz of .debs)
 
-      When non-empty, the charm installs this package with apt instead of the
-      containerd package from the Ubuntu archive. Either package is accepted:
-      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
-      An empty file selects the Ubuntu archive package.
+      When non-empty, the charm installs the matching architecture .deb package
+      with apt instead of the containerd package from the Ubuntu archive.
+      Either package is accepted: `containerd` (Ubuntu archive) or
+      `containerd.io` (Docker's apt repository). An empty file selects the
+      Ubuntu archive package.
 
-      Use build-resources.sh to fetch one, then
-      juju attach containerd containerd-amd64=containerd-amd64.deb
-  containerd-arm64:
-    type: file
-    filename: containerd-arm64.deb
-    description: |-
-      containerd .deb package for arm64
+      Use build-resources.sh to build containerd-multiarch.tgz, then
+      juju attach-resource containerd containerd=containerd-multiarch.tgz
 
-      When non-empty, the charm installs this package with apt instead of the
-      containerd package from the Ubuntu archive. Either package is accepted:
-      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
-      An empty file selects the Ubuntu archive package.
-
-      Use build-resources.sh to fetch one, then
-      juju attach containerd containerd-arm64=containerd-arm64.deb
-  containerd-s390x:
-    type: file
-    filename: containerd-s390x.deb
-    description: |-
-      containerd .deb package for s390x
-
-      When non-empty, the charm installs this package with apt instead of the
-      containerd package from the Ubuntu archive. Either package is accepted:
-      `containerd` (Ubuntu archive) or `containerd.io` (Docker's apt repository).
-      An empty file selects the Ubuntu archive package.
-
-      Use build-resources.sh to fetch one, then
-      juju attach containerd containerd-s390x=containerd-s390x.deb
+      A single arch .deb can also be attached directly:
+      juju attach-resource containerd containerd=containerd-amd64.deb

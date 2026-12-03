@@ -274,6 +274,8 @@ def charm_status():
         status.blocked("No NVIDIA packages selected to install.")
     elif is_state("containerd.nvidia.needs_reboot"):
         status.blocked("May need reboot to activate GPU.")
+    elif DB.get("resource-error"):
+        status.blocked(DB.get("resource-error"))
     elif _check_containerd():
         status.active("Container runtime available")
         set_state("containerd.ready")
@@ -585,7 +587,9 @@ def upgrade_charm():
             return
     except containerd.ResourceFailure as e:
         log(traceback.format_exc())
+        DB.set("resource-error", str(e))
         status.blocked(str(e))
+        return
 
     # Re-render config in case the template has changed in the new charm.
     config_changed()
@@ -636,6 +640,7 @@ def install_containerd():
             return
     except containerd.ResourceFailure as e:
         log(traceback.format_exc())
+        DB.set("resource-error", str(e))
         status.blocked(str(e))
         return
     config_changed()
@@ -665,6 +670,8 @@ def reinstall_containerd(if_changed=False) -> bool:
     legacy = is_state("containerd.resource.installed")
     if if_changed and current and not legacy:
         log(f"{name} is up to date")
+        containerd.remove_extracted_deb_dir()
+        DB.unset("resource-error")
         _hold_installed_containerd()
         return True
 
@@ -690,6 +697,8 @@ def reinstall_containerd(if_changed=False) -> bool:
     finally:
         _hold_installed_containerd()
     _remove_legacy_resource_leftovers()
+    containerd.remove_extracted_deb_dir()
+    DB.unset("resource-error")
     set_state("containerd.installed")
     return True
 
@@ -908,7 +917,8 @@ def purge_containerd():
         apt_unhold(installed)
         apt_purge(installed, fatal=True)
     _remove_legacy_resource_leftovers()
-
+    containerd.remove_extracted_deb_dir()
+    DB.unset("resource-error")
     if is_state("containerd.nvidia.ready"):
         unconfigure_nvidia(reconfigure=False)
 
