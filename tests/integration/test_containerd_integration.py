@@ -40,9 +40,8 @@ async def integration_models(ops_test):
     }
     tracked_models = []
     try:
-        for model_type, model_name in models.items():
-            default_base = "ubuntu@22.04" if model_type == CONTAINERD_V1_MODEL else "ubuntu@24.04"
-            await ops_test.track_model(model_name, keep=False, config={"default-base": default_base})
+        for model_name in models.values():
+            await ops_test.track_model(model_name, keep=False, config={"default-base": "ubuntu@24.04"})
             tracked_models.append(model_name)
 
         yield models
@@ -126,7 +125,6 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
         integration_models[CONTAINERD_V1_MODEL],
         Path("tests/data/charm.yaml"),
         {"charm": charm, "containerd_resource": containerd_v1_resource},
-        channel="1.30/stable",
     )
     await deploy_bundle(
         ops_test,
