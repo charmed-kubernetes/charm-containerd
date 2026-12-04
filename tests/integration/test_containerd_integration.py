@@ -751,8 +751,12 @@ async def test_restart_containerd(microbots, ops_test: OpsTest, integration_mode
         async with ops_test.fast_forward():
             await ops_test.model.wait_for_idle(apps=["containerd"], status="blocked", timeout=6 * 60)
 
-        nodes = await JujuRun.command(any_containerd, format_kubectl_cmd("get nodes"))
-        assert nodes.stdout.count("NotReady") == num_units, "Ensure all nodes aren't ready"
+        @retry(wait=wait_exponential(multiplier=1, min=1, max=10), stop=stop_after_delay(60))
+        async def wait_for_nodes_not_ready():
+            nodes = await JujuRun.command(any_containerd, format_kubectl_cmd("get nodes"))
+            assert nodes.stdout.count("NotReady") == num_units, "Ensure all nodes aren't ready"
+
+        await wait_for_nodes_not_ready()
 
         # test that pods are still running while containerd is offline
         pods = await JujuRun.command(any_containerd, format_kubectl_cmd("get pods -l=app=microbot"))
