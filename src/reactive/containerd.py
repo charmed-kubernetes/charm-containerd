@@ -274,6 +274,8 @@ def charm_status():
         status.blocked("No NVIDIA packages selected to install.")
     elif is_state("containerd.nvidia.needs_reboot"):
         status.blocked("May need reboot to activate GPU.")
+    elif DB.get("resource-error"):
+        status.blocked(DB.get("resource-error"))
     elif _check_containerd():
         status.active("Container runtime available")
         set_state("containerd.ready")
@@ -578,16 +580,16 @@ def upgrade_charm():
 
     :return: None
     """
-    # Prevent containerd apt pkg from being implicitly updated.
-    apt_hold(CONTAINERD_PACKAGE)
-
-    if is_state("containerd.resource.installed"):
-        # if a resource is currently overriding the deb,
-        # upgrade containerd from the apt packages
-        if not reinstall_containerd():
-            return
-
+    containerd.remove_legacy_unpack_dir()
     remove_state("containerd.resource.evaluated")
+    try:
+        if not reinstall_containerd(if_changed=True):
+            return
+    except containerd.ResourceFailure as e:
+        log(traceback.format_exc())
+        DB.set("resource-error", str(e))
+        status.blocked(str(e))
+        return
 
     # Re-render config in case the template has changed in the new charm.
     config_changed()
@@ -632,68 +634,93 @@ def install_containerd():
 
     :return: None
     """
-    status.maintenance("Installing containerd via apt")
-    if not reinstall_containerd():
+    status.maintenance("Installing containerd")
+    try:
+        if not reinstall_containerd():
+            return
+    except containerd.ResourceFailure as e:
+        log(traceback.format_exc())
+        DB.set("resource-error", str(e))
+        status.blocked(str(e))
         return
     config_changed()
 
 
-def reinstall_containerd() -> bool:
-    """Install and hold containerd with apt."""
+def reinstall_containerd(if_changed=False) -> bool:
+    """
+    Install and hold containerd with apt.
+
+    Installs the attached containerd deb resource, else the archive package.
+    A deb is installed through apt so its dependencies are resolved, the
+    archive and Docker packages (which conflict) are swapped in one dpkg
+    transaction, and a failure leaves the installed containerd untouched.
+
+    :param bool if_changed: skip the install if the intended package is already installed
+    :raises containerd.ResourceFailure: if the resource is missing or not a usable deb
+    """
+    deb = containerd.resource_deb()
+    if deb:
+        name, source = deb.package, [str(deb.path)]
+        current = containerd.installed_version(name) == deb.version
+    else:
+        name, source = CONTAINERD_PACKAGE, [CONTAINERD_PACKAGE]
+        current = containerd.installed_packages() == [name]
+
+    # Raw binaries copied by the former tarball resource must be replaced by the package
+    legacy = is_state("containerd.resource.installed")
+    if if_changed and current and not legacy:
+        log(f"{name} is up to date")
+        containerd.remove_extracted_deb_dir()
+        DB.unset("resource-error")
+        _hold_installed_containerd()
+        return True
+
     apt_update(fatal=True)
 
     try:
-        version = _containerd_candidate_version()
+        version = _containerd_version(deb.version) if deb else _containerd_candidate_version()
         _resolve_config_version(version)
     except ValueError:
         set_state("containerd.config-version.unsupported")
         return False
     remove_state("containerd.config-version.unsupported")
 
-    apt_unhold(CONTAINERD_PACKAGE)
-    apt_install([CONTAINERD_PACKAGE, "--reinstall"], fatal=True)
-    apt_hold(CONTAINERD_PACKAGE)
+    installed = containerd.installed_packages()
+    if installed:
+        apt_unhold(installed)
+    try:
+        apt_install(
+            source,
+            options=["--option=Dpkg::Options::=--force-confold", "--reinstall", "--allow-downgrades"],
+            fatal=True,
+        )
+    finally:
+        _hold_installed_containerd()
+    _remove_legacy_resource_leftovers()
+    containerd.remove_extracted_deb_dir()
+    DB.unset("resource-error")
     set_state("containerd.installed")
+    return True
+
+
+def _hold_installed_containerd():
+    """Prevent the installed containerd apt pkg from being implicitly updated."""
+    installed = containerd.installed_packages()
+    if installed:
+        apt_hold(installed)
+
+
+def _remove_legacy_resource_leftovers():
+    """Remove what the former tarball resource left behind, once the packages own their files."""
+    for path in containerd.remove_unowned_legacy_binaries():
+        log(f"Removed stale {path}")
+    containerd.remove_legacy_unpack_dir()
     remove_state("containerd.resource.installed")
     remove_state("containerd.resource.evaluated")
     return True
 
 
 @when("containerd.installed")
-@when_not("containerd.resource.evaluated")
-def install_containerd_resource():
-    """Unpack containerd resource charm and install over deb binaries."""
-    status.maintenance("Unpacking containerd resource")
-    try:
-        bin_path = containerd.unpack_containerd_resource()
-    except containerd.ResourceFailure as e:
-        log("An error occurred extracting the resource")
-        log(traceback.format_exc())
-        status.blocked(str(e))
-        return
-
-    if bin_path is not None:
-        try:
-            version = _containerd_binary_version(bin_path / "containerd")
-            _resolve_config_version(version)
-        except ValueError:
-            set_state("containerd.config-version.unsupported")
-            return
-        remove_state("containerd.config-version.unsupported")
-
-    remove_state("containerd.resource.installed")
-    if bin_path is None:
-        log("An empty tar.gz resource was provided, using deb sources")
-    else:
-        status.maintenance("Installing containerd via resource")
-        for bin in bin_path.glob("./*"):
-            check_call(["install", bin, "/usr/bin/"])
-            set_state("containerd.resource.installed")
-    set_state("containerd.resource.evaluated")
-    config_changed()
-
-
-@when("containerd.resource.evaluated")
 @when_not("containerd.version-published")
 def publish_version_to_juju():
     """
@@ -884,9 +911,13 @@ def purge_containerd():
     status.maintenance("Removing containerd from principal")
 
     host.service_stop("containerd.service")
-    apt_unhold(CONTAINERD_PACKAGE)
-    apt_purge(CONTAINERD_PACKAGE, fatal=True)
-
+    installed = containerd.installed_packages()
+    if installed:
+        apt_unhold(installed)
+        apt_purge(installed, fatal=True)
+    _remove_legacy_resource_leftovers()
+    containerd.remove_extracted_deb_dir()
+    DB.unset("resource-error")
     if is_state("containerd.nvidia.ready"):
         unconfigure_nvidia(reconfigure=False)
 

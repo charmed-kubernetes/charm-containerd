@@ -18,6 +18,8 @@ from charmhelpers.core.host import service_restart
 
 from charms.reactive import is_state, remove_state
 
+from charms.layer.containerd import installed_packages
+
 from reactive.containerd import CONTAINERD_PACKAGE, apt_packages, reinstall_containerd, install_nvidia_drivers
 
 
@@ -25,6 +27,11 @@ class ActionError(Exception):
     """Exception raised for action errors."""
 
     pass
+
+
+def _containerd_package():
+    """Return the installed containerd package, which is `containerd.io` if installed from a deb resource."""
+    return next(iter(installed_packages()), CONTAINERD_PACKAGE)
 
 
 def _gpu_packages():
@@ -40,7 +47,7 @@ def _package_list(containerd, gpu):
         raise ActionError("Must select at-least one of container and gpu")
 
     if containerd:
-        package_list += [CONTAINERD_PACKAGE]
+        package_list += [_containerd_package()]
 
     if gpu and _gpu_packages():
         package_list += _gpu_packages()
@@ -57,15 +64,16 @@ def _dry_run(containerd, gpu):
         if name not in search:
             raise ActionError(f"Package '{name}' not found in apt.")
 
+    containerd_pkg = _containerd_package()
     result = {}
     for name, pkg in search.items():
+        key = CONTAINERD_PACKAGE if name == containerd_pkg else name
         current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
         # there could be a package not install with a current version, assume it needs updating?
         available, installed = map(PkgVersion, (pkg.version, current_ver))
-        result[f"{name}.available"] = available.version
-        result[f"{name}.installed"] = installed.version
-        result[f"{name}.upgrade-available"] = available > installed
-
+        result[f"{key}.available"] = available.version
+        result[f"{key}.installed"] = installed.version
+        result[f"{key}.upgrade-available"] = available > installed
     return result
 
 

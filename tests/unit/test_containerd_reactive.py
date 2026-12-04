@@ -392,7 +392,9 @@ def test_render_registry_config_stale(render, tmp_path):
 @mock.patch.object(containerd, "_resolve_config_version", side_effect=ValueError)
 @mock.patch.object(containerd, "_containerd_candidate_version", return_value=(2, 2, 1))
 @mock.patch.object(containerd, "apt_update")
+@mock.patch.object(containerd.containerd, "resource_deb", return_value=None)
 def test_reinstall_containerd_incompatible(
+    resource_deb,
     apt_update,
     containerd_candidate_version,
     resolve_config_version,
@@ -410,6 +412,27 @@ def test_reinstall_containerd_incompatible(
     set_state.assert_called_once_with("containerd.config-version.unsupported")
 
 
+@mock.patch.object(containerd, "apt_install")
+@mock.patch.object(containerd, "_resolve_config_version", side_effect=ValueError)
+@mock.patch.object(containerd, "apt_update")
+@mock.patch.object(containerd.containerd, "resource_deb")
+def test_reinstall_containerd_deb_incompatible(
+    resource_deb,
+    apt_update,
+    resolve_config_version,
+    apt_install,
+):
+    """Reject an incompatible deb resource before installation."""
+    resource_deb.return_value = DEB
+    set_state.reset_mock()
+
+    assert not containerd.reinstall_containerd()
+
+    resolve_config_version.assert_called_once_with((2, 3, 6))
+    apt_install.assert_not_called()
+    set_state.assert_called_once_with("containerd.config-version.unsupported")
+
+
 @mock.patch.object(containerd, "config_changed")
 @mock.patch.object(containerd, "reinstall_containerd", return_value=False)
 def test_install_containerd_incompatible(reinstall_containerd, config_changed):
@@ -422,93 +445,13 @@ def test_install_containerd_incompatible(reinstall_containerd, config_changed):
 
 @mock.patch.object(containerd, "config_changed")
 @mock.patch.object(containerd, "reinstall_containerd", return_value=False)
-@mock.patch.object(containerd, "apt_hold")
-@mock.patch.object(containerd, "is_state", return_value=True)
-def test_upgrade_charm_incompatible(is_state, apt_hold, reinstall_containerd, config_changed):
-    """Stop upgrade after rejecting an incompatible apt candidate."""
+@mock.patch.object(containerd.containerd, "remove_legacy_unpack_dir")
+def test_upgrade_charm_incompatible(remove_legacy_unpack_dir, reinstall_containerd, config_changed):
+    """Stop upgrade after rejecting an incompatible candidate."""
     containerd.upgrade_charm()
 
-    reinstall_containerd.assert_called_once_with()
+    reinstall_containerd.assert_called_once_with(if_changed=True)
     config_changed.assert_not_called()
-
-
-@pytest.mark.parametrize("has_resource", (False, True), ids=("empty", "non-empty"))
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd, "check_call")
-@mock.patch.object(containerd, "_resolve_config_version", new=mock.Mock(return_value=2))
-@mock.patch.object(containerd, "_containerd_binary_version", new=mock.Mock(return_value=(1, 7, 30)))
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource(unpack_containerd_resource, check_call, config_changed, tmp_path, has_resource):
-    """Rerender config after evaluating the final containerd binary."""
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-    ordered_calls = mock.Mock()
-    ordered_calls.attach_mock(check_call, "check_call")
-    ordered_calls.attach_mock(set_state, "set_state")
-    ordered_calls.attach_mock(config_changed, "config_changed")
-
-    if has_resource:
-        binary = tmp_path / "containerd"
-        binary.touch()
-        unpack_containerd_resource.return_value = tmp_path
-        expected_calls = [
-            mock.call.check_call(["install", binary, "/usr/bin/"]),
-            mock.call.set_state("containerd.resource.installed"),
-            mock.call.set_state("containerd.resource.evaluated"),
-            mock.call.config_changed(),
-        ]
-    else:
-        unpack_containerd_resource.return_value = None
-        expected_calls = [
-            mock.call.set_state("containerd.resource.evaluated"),
-            mock.call.config_changed(),
-        ]
-
-    containerd.install_containerd_resource()
-
-    containerd.remove_state.assert_any_call("containerd.resource.installed")
-    assert ordered_calls.mock_calls == expected_calls
-
-
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd, "check_call")
-@mock.patch.object(containerd, "_resolve_config_version", new=mock.Mock(side_effect=ValueError))
-@mock.patch.object(containerd, "_containerd_binary_version", new=mock.Mock(return_value=(2, 2, 1)))
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource_incompatible(
-    unpack_containerd_resource,
-    check_call,
-    config_changed,
-    tmp_path,
-):
-    """Do not install a resource with an incompatible config version."""
-    unpack_containerd_resource.return_value = tmp_path
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-
-    containerd.install_containerd_resource()
-
-    check_call.assert_not_called()
-    set_state.assert_called_once_with("containerd.config-version.unsupported")
-    containerd.remove_state.assert_not_called()
-    config_changed.assert_not_called()
-
-
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource_failure(unpack_containerd_resource, config_changed):
-    """Do not evaluate or rerender an invalid resource."""
-    unpack_containerd_resource.side_effect = containerd.containerd.ResourceFailure("invalid resource")
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-    containerd.status.blocked.reset_mock()
-
-    containerd.install_containerd_resource()
-
-    set_state.assert_not_called()
-    containerd.remove_state.assert_not_called()
-    config_changed.assert_not_called()
-    containerd.status.blocked.assert_called_once_with("invalid resource")
 
 
 @pytest.mark.parametrize(
@@ -793,3 +736,125 @@ def test_needs_gpu_reboot_true(check_output, is_state, remove_state, set_state):
     check_output.assert_called_once_with(["nvidia-smi"], stderr=STDOUT)
     set_state.assert_called_once_with("containerd.nvidia.needs_reboot")
     remove_state.assert_not_called()
+
+
+DEB = mock.Mock(package="containerd.io", version="2.3.6-1", path=pathlib.Path("/res/containerd-amd64.deb"))
+
+
+@pytest.fixture
+def apt():
+    """Mock apt and the package state seen through the containerd library."""
+    with (
+        mock.patch.object(containerd, "containerd") as lib,
+        mock.patch.object(containerd, "apt_update") as update,
+        mock.patch.object(containerd, "apt_install") as install,
+        mock.patch.object(containerd, "apt_hold") as hold,
+        mock.patch.object(containerd, "apt_unhold") as unhold,
+        mock.patch.object(containerd, "_containerd_candidate_version", return_value=(2, 2, 1)),
+        mock.patch.object(containerd, "_resolve_config_version", return_value=3),
+    ):
+        lib.ResourceFailure = Exception
+        lib.remove_unowned_legacy_binaries.return_value = []
+        is_state.side_effect = None
+        is_state.return_value = False
+        yield mock.Mock(lib=lib, update=update, install=install, hold=hold, unhold=unhold)
+
+
+def test_reinstall_containerd_installs_resource_deb_through_apt(apt):
+    """The deb is installed by apt, replacing the archive package in one transaction."""
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_version.return_value = None
+    apt.lib.installed_packages.side_effect = [["containerd"], ["containerd.io"]]
+    set_state.reset_mock()
+
+    containerd.reinstall_containerd()
+
+    apt.unhold.assert_called_once_with(["containerd"])
+    assert apt.install.call_args.args == (["/res/containerd-amd64.deb"],)
+    assert "--allow-downgrades" in apt.install.call_args.kwargs["options"]
+    apt.hold.assert_called_once_with(["containerd.io"])
+    set_state.assert_called_once_with("containerd.installed")
+
+
+def test_reinstall_containerd_empty_resource_uses_archive(apt):
+    """An empty resource installs the archive package."""
+    apt.lib.resource_deb.return_value = None
+    apt.lib.installed_packages.return_value = ["containerd.io"]
+
+    containerd.reinstall_containerd()
+
+    assert apt.install.call_args.args == (["containerd"],)
+
+
+def test_reinstall_containerd_holds_on_failed_install(apt):
+    """A failed install leaves the existing containerd installed and held."""
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_packages.return_value = ["containerd"]
+    apt.install.side_effect = CalledProcessError(100, "apt-get")
+
+    with pytest.raises(CalledProcessError):
+        containerd.reinstall_containerd()
+
+    apt.hold.assert_called_once_with(["containerd"])
+    apt.lib.remove_unowned_legacy_binaries.assert_not_called()
+
+
+@pytest.mark.parametrize("version, archive", [("2.3.6-1", False), (None, True)])
+def test_reinstall_containerd_if_changed_skips_current(apt, version, archive):
+    """Nothing is installed when the intended package is already in place."""
+    apt.lib.resource_deb.return_value = None if archive else DEB
+    apt.lib.installed_version.return_value = version
+    apt.lib.installed_packages.return_value = ["containerd" if archive else "containerd.io"]
+
+    containerd.reinstall_containerd(if_changed=True)
+
+    apt.install.assert_not_called()
+    apt.hold.assert_called_once()
+
+
+def test_reinstall_containerd_replaces_legacy_binaries(apt):
+    """Raw binaries from the former tarball resource are reinstalled over and their leftovers removed."""
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_version.return_value = "2.3.6-1"
+    apt.lib.installed_packages.return_value = ["containerd.io"]
+    apt.lib.remove_unowned_legacy_binaries.return_value = [pathlib.Path("/usr/bin/containerd-stress")]
+    is_state.side_effect = lambda flag: flag == "containerd.resource.installed"
+
+    containerd.reinstall_containerd(if_changed=True)
+
+    apt.install.assert_called_once()
+    apt.lib.remove_unowned_legacy_binaries.assert_called_once_with()
+    apt.lib.remove_legacy_unpack_dir.assert_called_once_with()
+
+
+def test_install_containerd_blocks_on_bad_resource(apt):
+    """A resource which cannot be used blocks the unit and survives charm_status atexit."""
+    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("Missing containerd-amd64 resource.")
+    with mock.patch.object(containerd, "config_changed") as config_changed:
+        containerd.install_containerd()
+    containerd.status.blocked.assert_called_with("Missing containerd-amd64 resource.")
+    apt.install.assert_not_called()
+    config_changed.assert_not_called()
+
+    containerd.status.blocked.reset_mock()
+    with mock.patch.object(containerd, "_check_containerd", return_value=b"Version: 2.3.6"):
+        containerd.charm_status()
+    containerd.status.blocked.assert_called_once_with("Missing containerd-amd64 resource.")
+    containerd.DB.unset("resource-error")
+
+
+def test_upgrade_charm_blocks_on_bad_resource_and_clears_on_recovery(apt):
+    """A bad resource on upgrade_charm blocks without reconfiguring, and clears once fixed."""
+    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("The containerd-amd64 resource is not a valid deb")
+    with mock.patch.object(containerd, "config_changed") as config_changed:
+        containerd.upgrade_charm()
+    containerd.status.blocked.assert_called_with("The containerd-amd64 resource is not a valid deb")
+    config_changed.assert_not_called()
+    assert containerd.DB.get("resource-error") == "The containerd-amd64 resource is not a valid deb"
+
+    apt.lib.resource_deb.side_effect = None
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_version.return_value = "2.3.6-1"
+    apt.lib.installed_packages.return_value = ["containerd.io"]
+    containerd.reinstall_containerd(if_changed=True)
+    assert containerd.DB.get("resource-error") is None
