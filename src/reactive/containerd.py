@@ -721,7 +721,6 @@ def _remove_legacy_resource_leftovers():
 
 
 @when("containerd.installed")
-
 @when_not("containerd.version-published")
 def publish_version_to_juju():
     """

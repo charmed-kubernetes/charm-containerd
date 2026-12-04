@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 CONTAINERD_V1_MODEL = "containerd-v1"
 CONTAINERD_V2_MODEL = "containerd-v2"
-CONTAINERD_V1_VERSION = "1.7.30"
+CONTAINERD_V1_VERSION = "1.7.29"
 CONTAINERD_V2_VERSION = "2.2.1"
 
 
@@ -92,7 +92,6 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
     charm = charm.resolve()
 
     build_script = Path.cwd() / "build-resources.sh"
-    resources = await ops_test.build_resources(build_script, with_sudo=False)
     expected_resources = {"containerd-multiarch"}
 
     with monkeypatch.context() as patch:

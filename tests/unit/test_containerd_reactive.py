@@ -392,7 +392,9 @@ def test_render_registry_config_stale(render, tmp_path):
 @mock.patch.object(containerd, "_resolve_config_version", side_effect=ValueError)
 @mock.patch.object(containerd, "_containerd_candidate_version", return_value=(2, 2, 1))
 @mock.patch.object(containerd, "apt_update")
+@mock.patch.object(containerd.containerd, "resource_deb", return_value=None)
 def test_reinstall_containerd_incompatible(
+    resource_deb,
     apt_update,
     containerd_candidate_version,
     resolve_config_version,
@@ -410,6 +412,27 @@ def test_reinstall_containerd_incompatible(
     set_state.assert_called_once_with("containerd.config-version.unsupported")
 
 
+@mock.patch.object(containerd, "apt_install")
+@mock.patch.object(containerd, "_resolve_config_version", side_effect=ValueError)
+@mock.patch.object(containerd, "apt_update")
+@mock.patch.object(containerd.containerd, "resource_deb")
+def test_reinstall_containerd_deb_incompatible(
+    resource_deb,
+    apt_update,
+    resolve_config_version,
+    apt_install,
+):
+    """Reject an incompatible deb resource before installation."""
+    resource_deb.return_value = DEB
+    set_state.reset_mock()
+
+    assert not containerd.reinstall_containerd()
+
+    resolve_config_version.assert_called_once_with((2, 3, 6))
+    apt_install.assert_not_called()
+    set_state.assert_called_once_with("containerd.config-version.unsupported")
+
+
 @mock.patch.object(containerd, "config_changed")
 @mock.patch.object(containerd, "reinstall_containerd", return_value=False)
 def test_install_containerd_incompatible(reinstall_containerd, config_changed):
@@ -422,93 +445,13 @@ def test_install_containerd_incompatible(reinstall_containerd, config_changed):
 
 @mock.patch.object(containerd, "config_changed")
 @mock.patch.object(containerd, "reinstall_containerd", return_value=False)
-@mock.patch.object(containerd, "apt_hold")
-@mock.patch.object(containerd, "is_state", return_value=True)
-def test_upgrade_charm_incompatible(is_state, apt_hold, reinstall_containerd, config_changed):
-    """Stop upgrade after rejecting an incompatible apt candidate."""
+@mock.patch.object(containerd.containerd, "remove_legacy_unpack_dir")
+def test_upgrade_charm_incompatible(remove_legacy_unpack_dir, reinstall_containerd, config_changed):
+    """Stop upgrade after rejecting an incompatible candidate."""
     containerd.upgrade_charm()
 
-    reinstall_containerd.assert_called_once_with()
+    reinstall_containerd.assert_called_once_with(if_changed=True)
     config_changed.assert_not_called()
-
-
-@pytest.mark.parametrize("has_resource", (False, True), ids=("empty", "non-empty"))
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd, "check_call")
-@mock.patch.object(containerd, "_resolve_config_version", new=mock.Mock(return_value=2))
-@mock.patch.object(containerd, "_containerd_binary_version", new=mock.Mock(return_value=(1, 7, 30)))
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource(unpack_containerd_resource, check_call, config_changed, tmp_path, has_resource):
-    """Rerender config after evaluating the final containerd binary."""
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-    ordered_calls = mock.Mock()
-    ordered_calls.attach_mock(check_call, "check_call")
-    ordered_calls.attach_mock(set_state, "set_state")
-    ordered_calls.attach_mock(config_changed, "config_changed")
-
-    if has_resource:
-        binary = tmp_path / "containerd"
-        binary.touch()
-        unpack_containerd_resource.return_value = tmp_path
-        expected_calls = [
-            mock.call.check_call(["install", binary, "/usr/bin/"]),
-            mock.call.set_state("containerd.resource.installed"),
-            mock.call.set_state("containerd.resource.evaluated"),
-            mock.call.config_changed(),
-        ]
-    else:
-        unpack_containerd_resource.return_value = None
-        expected_calls = [
-            mock.call.set_state("containerd.resource.evaluated"),
-            mock.call.config_changed(),
-        ]
-
-    containerd.install_containerd_resource()
-
-    containerd.remove_state.assert_any_call("containerd.resource.installed")
-    assert ordered_calls.mock_calls == expected_calls
-
-
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd, "check_call")
-@mock.patch.object(containerd, "_resolve_config_version", new=mock.Mock(side_effect=ValueError))
-@mock.patch.object(containerd, "_containerd_binary_version", new=mock.Mock(return_value=(2, 2, 1)))
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource_incompatible(
-    unpack_containerd_resource,
-    check_call,
-    config_changed,
-    tmp_path,
-):
-    """Do not install a resource with an incompatible config version."""
-    unpack_containerd_resource.return_value = tmp_path
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-
-    containerd.install_containerd_resource()
-
-    check_call.assert_not_called()
-    set_state.assert_called_once_with("containerd.config-version.unsupported")
-    containerd.remove_state.assert_not_called()
-    config_changed.assert_not_called()
-
-
-@mock.patch.object(containerd, "config_changed")
-@mock.patch.object(containerd.containerd, "unpack_containerd_resource")
-def test_install_containerd_resource_failure(unpack_containerd_resource, config_changed):
-    """Do not evaluate or rerender an invalid resource."""
-    unpack_containerd_resource.side_effect = containerd.containerd.ResourceFailure("invalid resource")
-    set_state.reset_mock()
-    containerd.remove_state.reset_mock()
-    containerd.status.blocked.reset_mock()
-
-    containerd.install_containerd_resource()
-
-    set_state.assert_not_called()
-    containerd.remove_state.assert_not_called()
-    config_changed.assert_not_called()
-    containerd.status.blocked.assert_called_once_with("invalid resource")
 
 
 @pytest.mark.parametrize(
@@ -807,6 +750,8 @@ def apt():
         mock.patch.object(containerd, "apt_install") as install,
         mock.patch.object(containerd, "apt_hold") as hold,
         mock.patch.object(containerd, "apt_unhold") as unhold,
+        mock.patch.object(containerd, "_containerd_candidate_version", return_value=(2, 2, 1)),
+        mock.patch.object(containerd, "_resolve_config_version", return_value=3),
     ):
         lib.ResourceFailure = Exception
         lib.remove_unowned_legacy_binaries.return_value = []
