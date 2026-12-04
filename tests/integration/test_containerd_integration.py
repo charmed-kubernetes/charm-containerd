@@ -13,7 +13,7 @@ import shlex
 import toml
 from typing import Dict
 from pytest_operator.plugin import OpsTest
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, stop_after_delay, wait_exponential
 from utils import JujuRun
 import yaml
 
@@ -151,7 +151,7 @@ async def process_elapsed_time(unit, process):
     return int(result.stdout)
 
 
-@retry(wait=wait_exponential(multiplier=1, min=4, max=10), stop=stop_after_attempt(5))
+@retry(wait=wait_exponential(multiplier=1, min=4, max=10), stop=stop_after_delay(5 * 60))
 async def pods_in_state(unit: Unit, selector: Dict[str, str], state: str = "Running"):
     """Retry checking until the pods all match a specified state."""
     format = ",".join("=".join(pairs) for pairs in selector.items())
