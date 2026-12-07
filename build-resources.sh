@@ -5,11 +5,13 @@
 # hash verified) in the Ubuntu archive (package `containerd`) first, then in Docker's apt
 # repository (package `containerd.io`). The build fails if neither has VERSION.
 #
-# SERIES defaults to the oldest series the charm supports; its .deb also installs on newer ones.
+# SERIES defaults to stonking (Ubuntu 26.10) for containerd 2.3.x; its .deb also installs on
+# jammy and noble. DOCKER_SERIES defaults to jammy for fallback lookups.
 
 set -eux
-VERSION="${VERSION:-2.3.6}"
-SERIES="${SERIES:-jammy}"
+VERSION="${VERSION:-2.3.4}"
+SERIES="${SERIES:-stonking}"
+DOCKER_SERIES="${DOCKER_SERIES:-jammy}"
 ARCH="${ARCH:-amd64 arm64}"
 
 temp_dir="$(readlink -f build-resources.tmp)"
@@ -34,7 +36,8 @@ fetch_deb() {
     apt-get "${apt[@]}" update || exit 1
     local version
     version="$(apt-cache "${apt[@]}" madison "$package" \
-        | awk -F' [|] ' -v v="$VERSION-" 'index($2, v) == 1 {print $2}' | sort -V | tail -n1)"
+        | awk -F' [|] ' -v v="$VERSION" 'index($2, v "-") == 1 || index($2, v "+") == 1 {print $2}' \
+        | sort -V | tail -n1)"
     [ -n "$version" ] || return 1
     apt-get "${apt[@]}" download "$package=$version" || exit 1
 }
@@ -45,10 +48,13 @@ for arch in $ARCH; do
         *) mirror="https://ports.ubuntu.com/ubuntu-ports" ;;
     esac
     ubuntu="deb [arch=$arch signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $mirror"
-    ubuntu_sources="$ubuntu $SERIES main universe
+    ubuntu_sources="$ubuntu $SERIES main universe"
+    if [ "$SERIES" != "stonking" ]; then
+        ubuntu_sources="$ubuntu_sources
 $ubuntu $SERIES-updates main universe
 $ubuntu $SERIES-security main universe"
-    docker_sources="deb [arch=$arch signed-by=$docker_key] https://download.docker.com/linux/ubuntu $SERIES stable"
+    fi
+    docker_sources="deb [arch=$arch signed-by=$docker_key] https://download.docker.com/linux/ubuntu $DOCKER_SERIES stable"
 
     mkdir "$temp_dir/$arch"
     (cd "$temp_dir/$arch"
