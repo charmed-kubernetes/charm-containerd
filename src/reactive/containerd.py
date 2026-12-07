@@ -653,7 +653,10 @@ def reinstall_containerd(if_changed=False) -> bool:
     Installs the attached containerd deb resource, else the archive package.
     A deb is installed through apt so its dependencies are resolved, the
     archive and Docker packages (which conflict) are swapped in one dpkg
-    transaction, and a failure leaves the installed containerd untouched.
+    transaction. Failures while apt resolves dependencies or downloads leave
+    the installed containerd untouched; a failure while dpkg unpacks or
+    configures can leave the package partially configured, which the hook
+    retry repairs by reinstalling it.
 
     :param bool if_changed: skip the install if the intended package is already installed
     :raises containerd.ResourceFailure: if the resource is missing or not a usable deb

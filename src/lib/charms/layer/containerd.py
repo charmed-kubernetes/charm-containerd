@@ -55,10 +55,15 @@ def can_mount_cgroup2() -> bool:
     return "type cgroup2" in stdout
 
 
+def _deb_staging_dir() -> Path:
+    """Return the directory where the .deb to install is staged."""
+    return Path(os.environ["CHARM_DIR"], "resources", "containerd-deb")
+
+
 def _extract_deb_from_archive(archive: Path) -> Path:
     """Extract the matching architecture .deb from a multiarch tarball into a clean directory."""
     target_arch = arch()
-    extract_dir = Path(os.environ["CHARM_DIR"], "resources", "containerd-deb")
+    extract_dir = _deb_staging_dir()
     shutil.rmtree(extract_dir, ignore_errors=True)
     extract_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -107,6 +112,14 @@ def resource_deb() -> Optional[Deb]:
         raise ResourceFailure(f"The containerd resource provides {package}, expected {' or '.join(PACKAGES)}")
     if deb_arch not in (arch(), "all"):
         raise ResourceFailure(f"The containerd resource is built for {deb_arch}")
+    if path.suffix != ".deb":
+        # apt-get only installs local files named *.deb, and the resource is fetched as containerd.tgz
+        staged_dir = _deb_staging_dir()
+        shutil.rmtree(staged_dir, ignore_errors=True)
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        staged = staged_dir / f"{package}.deb"
+        shutil.copyfile(path, staged)
+        path = staged
     return Deb(path, package, version)
 
 
@@ -144,7 +157,7 @@ def remove_legacy_unpack_dir():
 
 def remove_extracted_deb_dir():
     """Remove the directory where the .deb from the multiarch resource archive is extracted."""
-    shutil.rmtree(Path(os.environ["CHARM_DIR"], "resources", "containerd-deb"), ignore_errors=True)
+    shutil.rmtree(_deb_staging_dir(), ignore_errors=True)
 
 
 def get_sandbox_image():

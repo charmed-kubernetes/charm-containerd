@@ -63,7 +63,7 @@ async def integration_model(request, ops_test, integration_models):
 
 
 async def deploy_bundle(ops_test, model_name, overlay, template_context, channel="edge"):
-    """Deploy the integration bundle in a tracked model."""
+    """Deploy the integration bundle in a tracked model, returning the model and its applications."""
     with ops_test.model_context(model_name) as model:
         overlays = [ops_test.Bundle("kubernetes-core", channel=channel), overlay]
 
@@ -77,7 +77,7 @@ async def deploy_bundle(ops_test, model_name, overlay, template_context, channel
         assert rc == 0, f"Bundle deploy failed: {(stderr or stdout).strip()}"
 
         apps = [app for fragment in (bundle, *overlays) for app in yaml.safe_load(fragment.open())["applications"]]
-        await model.wait_for_idle(apps=apps, status="active", timeout=60 * 60, raise_on_error=False)
+        return model, apps
 
 
 @pytest.mark.abort_on_fail
@@ -120,19 +120,26 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
     assert resources, "Failed to build containerd 2.x resource."
     containerd_v2_resource = next(iter(resources.values()))
 
-    await asyncio.gather(
-        deploy_bundle(
+    # deploy_bundle switches the shared active model, so deploy sequentially and only wait in parallel
+    deployments = [
+        await deploy_bundle(
             ops_test,
             integration_models[CONTAINERD_V1_MODEL],
             Path("tests/data/charm.yaml"),
             {"charm": charm, "containerd_resource": containerd_v1_resource},
         ),
-        deploy_bundle(
+        await deploy_bundle(
             ops_test,
             integration_models[CONTAINERD_V2_MODEL],
             Path("tests/data/charm.yaml"),
             {"charm": charm, "containerd_resource": containerd_v2_resource},
         ),
+    ]
+    await asyncio.gather(
+        *(
+            model.wait_for_idle(apps=apps, status="active", timeout=60 * 60, raise_on_error=False)
+            for model, apps in deployments
+        )
     )
 
 

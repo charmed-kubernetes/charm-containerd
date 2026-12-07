@@ -101,6 +101,23 @@ def test_resource_deb(mock_resource_get, mock_check_output, deb_file):
 @pytest.mark.usefixtures("amd64")
 @mock.patch.object(containerd, "check_output", return_value=DPKG_FIELDS)
 @mock.patch.object(containerd, "resource_get")
+def test_resource_deb_stages_deb_with_deb_extension(mock_resource_get, mock_check_output, tmp_path, monkeypatch):
+    """A directly attached deb is fetched as containerd.tgz and staged under a .deb name for apt."""
+    monkeypatch.setenv("CHARM_DIR", str(tmp_path / "charm"))
+    resource = tmp_path / "containerd.tgz"
+    resource.write_bytes(b"deb")
+    mock_resource_get.return_value = str(resource)
+
+    deb = containerd.resource_deb()
+    assert deb.path == tmp_path / "charm" / "resources" / "containerd-deb" / "containerd.io.deb"
+    assert deb.path.read_bytes() == b"deb"
+    mock_check_output.assert_called_once()
+    assert mock_check_output.call_args.args[0][2] == resource
+
+
+@pytest.mark.usefixtures("amd64")
+@mock.patch.object(containerd, "check_output", return_value=DPKG_FIELDS)
+@mock.patch.object(containerd, "resource_get")
 def test_resource_deb_from_multiarch_archive(mock_resource_get, mock_check_output, tmp_path, monkeypatch):
     """A multiarch tgz resource extracts the matching arch .deb and validates it."""
     monkeypatch.setenv("CHARM_DIR", str(tmp_path))

@@ -18,7 +18,7 @@ from charmhelpers.core.host import service_restart
 
 from charms.reactive import is_state, remove_state
 
-from charms.layer.containerd import installed_packages
+from charms.layer.containerd import ResourceFailure, installed_packages, installed_version, resource_deb
 
 from reactive.containerd import CONTAINERD_PACKAGE, apt_packages, reinstall_containerd, install_nvidia_drivers
 
@@ -55,25 +55,43 @@ def _package_list(containerd, gpu):
     return set(package_list)
 
 
+def _attached_deb(containerd):
+    """Return the attached containerd deb, which reinstall_containerd installs, or None if the resource is empty."""
+    if not containerd:
+        return None
+    try:
+        return resource_deb()
+    except ResourceFailure as e:
+        raise ActionError(str(e)) from e
+
+
+def _report(result, key, available, installed):
+    available, installed = map(PkgVersion, (available, installed))
+    result[f"{key}.available"] = available.version
+    result[f"{key}.installed"] = installed.version
+    result[f"{key}.upgrade-available"] = available > installed
+
+
 def _dry_run(containerd, gpu):
     """Determine if a new package is available."""
     apt_update(fatal=True)
+    deb = _attached_deb(containerd)
     package_list = _package_list(containerd, gpu)
-    search = apt_packages(package_list)
+    containerd_pkg = _containerd_package()
+    # an attached deb pins the target, so apt's candidate isn't what gets installed
+    search = apt_packages(package_list - {containerd_pkg} if deb else package_list)
     for name in package_list:
-        if name not in search:
+        if name not in search and not (deb and name == containerd_pkg):
             raise ActionError(f"Package '{name}' not found in apt.")
 
-    containerd_pkg = _containerd_package()
     result = {}
+    if deb:
+        _report(result, CONTAINERD_PACKAGE, deb.version, installed_version(deb.package) or "0.not-installed.0")
     for name, pkg in search.items():
         key = CONTAINERD_PACKAGE if name == containerd_pkg else name
         current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
         # there could be a package not install with a current version, assume it needs updating?
-        available, installed = map(PkgVersion, (pkg.version, current_ver))
-        result[f"{key}.available"] = available.version
-        result[f"{key}.installed"] = installed.version
-        result[f"{key}.upgrade-available"] = available > installed
+        _report(result, key, pkg.version, current_ver)
     return result
 
 
