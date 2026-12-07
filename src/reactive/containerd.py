@@ -697,11 +697,13 @@ def reinstall_containerd(if_changed=False) -> bool:
             options=["--option=Dpkg::Options::=--force-confold", "--reinstall", "--allow-downgrades"],
             fatal=True,
         )
-    finally:
+    except Exception:
         try:
             _hold_installed_containerd()
         except Exception:
             log(traceback.format_exc())
+        raise
+    _hold_installed_containerd()
     _remove_legacy_resource_leftovers()
     containerd.remove_extracted_deb_dir()
     DB.unset("resource-error")

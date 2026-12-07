@@ -787,6 +787,16 @@ def test_reinstall_containerd_failed_hold_does_not_mask_install_error(apt):
         containerd.reinstall_containerd()
 
 
+def test_reinstall_containerd_failed_hold_after_install_raises(apt):
+    """A failed hold after a successful install is surfaced."""
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_packages.return_value = ["containerd"]
+    apt.hold.side_effect = RuntimeError("hold failed")
+
+    with pytest.raises(RuntimeError):
+        containerd.reinstall_containerd()
+
+
 @pytest.mark.parametrize("installed", [["containerd.io"], []])
 def test_purge_containerd(apt, installed):
     """Purging removes the installed packages, then what the former tarball resource left behind."""
