@@ -13,7 +13,7 @@ import shlex
 import toml
 from typing import Dict
 from pytest_operator.plugin import OpsTest
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, stop_after_attempt, stop_after_delay, wait_exponential, wait_fixed
 from utils import JujuRun
 import yaml
 
@@ -159,6 +159,13 @@ async def pods_in_state(unit: Unit, selector: Dict[str, str], state: str = "Runn
     pod_set = result.stdout.splitlines()
     assert pod_set and all(state in line for line in pod_set)
     return pod_set
+
+
+@retry(wait=wait_fixed(10), stop=stop_after_delay(3 * 60))
+async def nodes_not_ready(unit: Unit, expected: int):
+    """Retry checking until kubelet reports the expected number of NotReady nodes."""
+    result = await JujuRun.command(unit, format_kubectl_cmd("get nodes --no-headers"))
+    assert result.stdout.count("NotReady") == expected, f"Expected {expected} NotReady node(s):\n{result.stdout}"
 
 
 @pytest.mark.parametrize("which_action", ("containerd", "packages"))
@@ -751,8 +758,7 @@ async def test_restart_containerd(microbots, ops_test: OpsTest, integration_mode
         async with ops_test.fast_forward():
             await ops_test.model.wait_for_idle(apps=["containerd"], status="blocked", timeout=6 * 60)
 
-        nodes = await JujuRun.command(any_containerd, format_kubectl_cmd("get nodes"))
-        assert nodes.stdout.count("NotReady") == num_units, "Ensure all nodes aren't ready"
+        await nodes_not_ready(any_containerd, num_units)
 
         # test that pods are still running while containerd is offline
         pods = await JujuRun.command(any_containerd, format_kubectl_cmd("get pods -l=app=microbot"))
