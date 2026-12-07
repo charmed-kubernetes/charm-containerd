@@ -120,17 +120,19 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
     assert resources, "Failed to build containerd 2.x resource."
     containerd_v2_resource = next(iter(resources.values()))
 
-    await deploy_bundle(
-        ops_test,
-        integration_models[CONTAINERD_V1_MODEL],
-        Path("tests/data/charm.yaml"),
-        {"charm": charm, "containerd_resource": containerd_v1_resource},
-    )
-    await deploy_bundle(
-        ops_test,
-        integration_models[CONTAINERD_V2_MODEL],
-        Path("tests/data/charm.yaml"),
-        {"charm": charm, "containerd_resource": containerd_v2_resource},
+    await asyncio.gather(
+        deploy_bundle(
+            ops_test,
+            integration_models[CONTAINERD_V1_MODEL],
+            Path("tests/data/charm.yaml"),
+            {"charm": charm, "containerd_resource": containerd_v1_resource},
+        ),
+        deploy_bundle(
+            ops_test,
+            integration_models[CONTAINERD_V2_MODEL],
+            Path("tests/data/charm.yaml"),
+            {"charm": charm, "containerd_resource": containerd_v2_resource},
+        ),
     )
 
 
