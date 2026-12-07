@@ -245,6 +245,21 @@ def test_remove_unowned_legacy_binaries(mock_run, mock_path, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["containerd", "containerd-shim-runc-v2"]
 
 
+@mock.patch.object(containerd, "log")
+@mock.patch.object(containerd, "Path")
+@mock.patch.object(containerd, "run")
+def test_remove_unowned_legacy_binaries_keeps_on_dpkg_error(mock_run, mock_path, mock_log, tmp_path):
+    """A dpkg-query failure other than "not owned" never removes a binary."""
+    (tmp_path / "containerd").touch()
+    mock_path.side_effect = lambda _dir, name: tmp_path / name
+    mock_run.return_value = mock.Mock(returncode=2)
+
+    assert containerd.remove_unowned_legacy_binaries() == []
+
+    assert (tmp_path / "containerd").exists()
+    mock_log.assert_called_once()
+
+
 def test_remove_legacy_unpack_dir(tmp_path, monkeypatch):
     """The old unpack dir is removed, and its absence is fine."""
     monkeypatch.setenv("CHARM_DIR", str(tmp_path))

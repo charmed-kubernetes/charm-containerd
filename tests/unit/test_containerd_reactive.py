@@ -776,6 +776,39 @@ def test_reinstall_containerd_installs_resource_deb_through_apt(apt):
     set_state.assert_called_once_with("containerd.installed")
 
 
+def test_reinstall_containerd_failed_hold_does_not_mask_install_error(apt):
+    """An error holding the packages is logged rather than hiding the install failure."""
+    apt.lib.resource_deb.return_value = DEB
+    apt.lib.installed_packages.return_value = ["containerd"]
+    apt.install.side_effect = CalledProcessError(100, "apt-get")
+    apt.hold.side_effect = RuntimeError("hold failed")
+
+    with pytest.raises(CalledProcessError):
+        containerd.reinstall_containerd()
+
+
+@pytest.mark.parametrize("installed", [["containerd.io"], []])
+def test_purge_containerd(apt, installed):
+    """Purging removes the installed packages, then what the former tarball resource left behind."""
+    apt.lib.installed_packages.return_value = installed
+    with (
+        mock.patch.object(containerd.host, "service_stop"),
+        mock.patch.object(containerd, "apt_purge") as purge,
+        mock.patch.object(containerd, "apt_autoremove"),
+        mock.patch.object(containerd, "_remove_legacy_resource_leftovers") as leftovers,
+    ):
+        containerd.purge_containerd()
+
+    if installed:
+        apt.unhold.assert_called_once_with(installed)
+        purge.assert_called_once_with(installed, fatal=True)
+    else:
+        apt.unhold.assert_not_called()
+        purge.assert_not_called()
+    leftovers.assert_called_once_with()
+    apt.lib.remove_extracted_deb_dir.assert_called_once_with()
+
+
 def test_reinstall_containerd_empty_resource_uses_archive(apt):
     """An empty resource installs the archive package."""
     apt.lib.resource_deb.return_value = None
@@ -829,28 +862,28 @@ def test_reinstall_containerd_replaces_legacy_binaries(apt):
 
 def test_install_containerd_blocks_on_bad_resource(apt):
     """A resource which cannot be used blocks the unit and survives charm_status atexit."""
-    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("Missing containerd-amd64 resource.")
+    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("Missing containerd resource.")
     with mock.patch.object(containerd, "config_changed") as config_changed:
         containerd.install_containerd()
-    containerd.status.blocked.assert_called_with("Missing containerd-amd64 resource.")
+    containerd.status.blocked.assert_called_with("Missing containerd resource.")
     apt.install.assert_not_called()
     config_changed.assert_not_called()
 
     containerd.status.blocked.reset_mock()
     with mock.patch.object(containerd, "_check_containerd", return_value=b"Version: 2.3.6"):
         containerd.charm_status()
-    containerd.status.blocked.assert_called_once_with("Missing containerd-amd64 resource.")
+    containerd.status.blocked.assert_called_once_with("Missing containerd resource.")
     containerd.DB.unset("resource-error")
 
 
 def test_upgrade_charm_blocks_on_bad_resource_and_clears_on_recovery(apt):
     """A bad resource on upgrade_charm blocks without reconfiguring, and clears once fixed."""
-    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("The containerd-amd64 resource is not a valid deb")
+    apt.lib.resource_deb.side_effect = apt.lib.ResourceFailure("The containerd resource is not a valid deb")
     with mock.patch.object(containerd, "config_changed") as config_changed:
         containerd.upgrade_charm()
-    containerd.status.blocked.assert_called_with("The containerd-amd64 resource is not a valid deb")
+    containerd.status.blocked.assert_called_with("The containerd resource is not a valid deb")
     config_changed.assert_not_called()
-    assert containerd.DB.get("resource-error") == "The containerd-amd64 resource is not a valid deb"
+    assert containerd.DB.get("resource-error") == "The containerd resource is not a valid deb"
 
     apt.lib.resource_deb.side_effect = None
     apt.lib.resource_deb.return_value = DEB

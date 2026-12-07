@@ -698,7 +698,10 @@ def reinstall_containerd(if_changed=False) -> bool:
             fatal=True,
         )
     finally:
-        _hold_installed_containerd()
+        try:
+            _hold_installed_containerd()
+        except Exception:
+            log(traceback.format_exc())
     _remove_legacy_resource_leftovers()
     containerd.remove_extracted_deb_dir()
     DB.unset("resource-error")

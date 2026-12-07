@@ -63,7 +63,7 @@ jobs:
         run: |
           juju models 2>&1 | tee tmp/juju-models.txt
           for model in $(juju models --format=json | jq -r '.models[].name'); do
-            juju status -m "$model" 2>&1 | tee "tmp/juju-status-${model}.txt"
+            juju status -m "$model" 2>&1 | tee "tmp/juju-status-${model//\//_}.txt"
             juju-crashdump -s -m "$model" -a debug-layer -a config -o tmp/ || true
           done
           mv juju-crashdump-* tmp/ || true

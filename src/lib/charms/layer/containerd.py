@@ -144,9 +144,12 @@ def remove_unowned_legacy_binaries() -> List[Path]:
         path = Path("/usr/bin", name)
         if not path.is_file() and not path.is_symlink():
             continue
-        if run(["dpkg-query", "-S", path], stdout=DEVNULL, stderr=DEVNULL).returncode != 0:
+        returncode = run(["dpkg-query", "-S", path], stdout=DEVNULL, stderr=DEVNULL).returncode
+        if returncode == 1:  # 1 is "no package owns it", anything else is a dpkg error
             path.unlink()
             removed.append(path)
+        elif returncode != 0:
+            log(f"Keeping {path}: dpkg-query failed with {returncode}", level=hookenv.WARNING)
     return removed
 
 

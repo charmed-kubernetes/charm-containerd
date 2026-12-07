@@ -18,7 +18,7 @@ from charmhelpers.core.host import service_restart
 
 from charms.reactive import is_state, remove_state
 
-from charms.layer.containerd import ResourceFailure, installed_packages, installed_version, resource_deb
+from charms.layer.containerd import PACKAGES, ResourceFailure, installed_packages, installed_version, resource_deb
 
 from reactive.containerd import CONTAINERD_PACKAGE, apt_packages, reinstall_containerd, install_nvidia_drivers
 
@@ -29,9 +29,9 @@ class ActionError(Exception):
     pass
 
 
-def _containerd_package():
-    """Return the installed containerd package, which is `containerd.io` if installed from a deb resource."""
-    return next(iter(installed_packages()), CONTAINERD_PACKAGE)
+def _installed_containerd_version():
+    """Return the version of the installed containerd package, whichever of the supported packages it is."""
+    return next(filter(None, map(installed_version, installed_packages())), "0.not-installed.0")
 
 
 def _gpu_packages():
@@ -47,7 +47,7 @@ def _package_list(containerd, gpu):
         raise ActionError("Must select at-least one of container and gpu")
 
     if containerd:
-        package_list += [_containerd_package()]
+        package_list += [CONTAINERD_PACKAGE]
 
     if gpu and _gpu_packages():
         package_list += _gpu_packages()
@@ -77,21 +77,24 @@ def _dry_run(containerd, gpu):
     apt_update(fatal=True)
     deb = _attached_deb(containerd)
     package_list = _package_list(containerd, gpu)
-    containerd_pkg = _containerd_package()
     # an attached deb pins the target, so apt's candidate isn't what gets installed
-    search = apt_packages(package_list - {containerd_pkg} if deb else package_list)
+    search = apt_packages(package_list - {CONTAINERD_PACKAGE} if deb else package_list)
     for name in package_list:
-        if name not in search and not (deb and name == containerd_pkg):
+        if name not in search and not (deb and name == CONTAINERD_PACKAGE):
             raise ActionError(f"Package '{name}' not found in apt.")
 
     result = {}
     if deb:
-        _report(result, CONTAINERD_PACKAGE, deb.version, installed_version(deb.package) or "0.not-installed.0")
+        _report(result, CONTAINERD_PACKAGE, deb.version, _installed_containerd_version())
     for name, pkg in search.items():
-        key = CONTAINERD_PACKAGE if name == containerd_pkg else name
-        current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
+        if name == CONTAINERD_PACKAGE:
+            current_ver = _installed_containerd_version()
+        elif name in PACKAGES:
+            continue  # wildcard match of another installed containerd package, reported as containerd
+        else:
+            current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
         # there could be a package not install with a current version, assume it needs updating?
-        _report(result, key, pkg.version, current_ver)
+        _report(result, name, pkg.version, current_ver)
     return result
 
 
