@@ -511,7 +511,8 @@ async def test_proxy_registry_pull(ops_test, integration_model, juju_config):
 
     try:
         await juju_config("containerd", **proxy)
-        pull = await JujuRun.command(unit, "ctr images pull proxy-test.invalid/test:latest", check=False)
+        # ctr 1.x fetches in the client by default, bypassing the daemon's proxy; pull via the daemon
+        pull = await JujuRun.command(unit, "ctr images pull --local=false proxy-test.invalid/test:latest", check=False)
         assert not pull.success
 
         logs = await JujuRun.command(unit, f"journalctl --unit={service} --no-pager --output=cat")
