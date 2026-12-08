@@ -97,8 +97,11 @@ def resource_deb() -> Optional[Deb]:
     if path.stat().st_size == 0:
         return None
 
-    if tarfile.is_tarfile(path):
-        path = _extract_deb_from_archive(path)
+    try:
+        if tarfile.is_tarfile(path):
+            path = _extract_deb_from_archive(path)
+    except EOFError:
+        raise ResourceFailure("The containerd resource is a truncated archive")
 
     try:
         out = check_output(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"], text=True, stderr=DEVNULL)

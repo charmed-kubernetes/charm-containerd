@@ -494,6 +494,7 @@ def test_config_changed(
     mock_containerd_installed_version.return_value = version
     mock_endpoint_from_flag.return_value.get_sandbox_image.return_value = "sandbox-image"
     flags = {
+        "containerd.installed": True,
         "containerd.nvidia.available": gpu == "on",
         "containerd.config-version.auto": True,
     }
@@ -901,3 +902,13 @@ def test_upgrade_charm_blocks_on_bad_resource_and_clears_on_recovery(apt):
     apt.lib.installed_packages.return_value = ["containerd.io"]
     containerd.reinstall_containerd(if_changed=True)
     assert containerd.DB.get("resource-error") is None
+
+
+@mock.patch("reactive.containerd._containerd_installed_version")
+def test_config_changed_requires_installed_containerd(mock_installed_version):
+    """A unit blocked before installing containerd must not run containerd or render config."""
+    is_state.side_effect = lambda flag: False
+    render.reset_mock()
+    containerd.config_changed()
+    mock_installed_version.assert_not_called()
+    render.assert_not_called()

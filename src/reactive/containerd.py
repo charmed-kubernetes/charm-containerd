@@ -1000,6 +1000,9 @@ def config_changed():
 
     :return: None
     """
+    if not is_state("containerd.installed"):
+        return  # nothing to configure, e.g. the install was blocked on a bad resource
+
     if _juju_proxy_changed():
         set_state("containerd.juju-proxy.changed")
 

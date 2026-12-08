@@ -1,4 +1,5 @@
 import io
+import os
 import pytest
 import subprocess
 import tarfile
@@ -279,3 +280,22 @@ def test_arch(mock_check_output):
     assert containerd.arch() == "arm64"
     mock_check_output.assert_called_once_with(["dpkg", "--print-architecture"])
     containerd.arch.cache_clear()
+
+
+@pytest.mark.usefixtures("amd64")
+@pytest.mark.parametrize("cut", (5, 1000), ids=("truncated header", "truncated body"))
+@mock.patch.object(containerd, "resource_get")
+def test_resource_deb_truncated_archive(mock_resource_get, cut, tmp_path, monkeypatch):
+    """A truncated gzip resource is reported instead of raising out of the hook."""
+    monkeypatch.setenv("CHARM_DIR", str(tmp_path))
+    full = io.BytesIO()
+    with tarfile.open(fileobj=full, mode="w:gz") as tar:
+        payload = os.urandom(100_000)
+        info = tarfile.TarInfo(name="containerd-amd64.deb")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    archive = tmp_path / "containerd.tgz"
+    archive.write_bytes(full.getvalue()[:cut])
+    mock_resource_get.return_value = str(archive)
+    with pytest.raises(containerd.ResourceFailure, match="truncated archive"):
+        containerd.resource_deb()
