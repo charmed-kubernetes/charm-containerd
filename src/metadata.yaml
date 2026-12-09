@@ -29,49 +29,16 @@ resources:
     type: file
     filename: containerd.tgz
     description: |-
-      containerd binary release
+      containerd .deb release (single arch .deb or multiarch .tgz of .debs)
 
-      The charm will replace the binaries from
-      the distribution sources with the binaries from
-      this attached containerd release.
+      When non-empty, the charm installs the matching architecture .deb package
+      with apt instead of the containerd package from the Ubuntu archive.
+      Either package is accepted: `containerd` (Ubuntu archive) or
+      `containerd.io` (Docker's apt repository). An empty file selects the
+      Ubuntu archive package.
 
-      Container releases can be downloaded from:
-      https://github.com/containerd/containerd/releases
+      Use build-resources.sh to build containerd-multiarch.tgz, then
+      juju attach-resource containerd containerd=containerd-multiarch.tgz
 
-      This tar.gz can either be an arch specific release
-      of containerd or an archive containing
-      multiple release archives in the top level
-      with the arch appropriate names.
-
-      ex)
-      juju attach containerd containerd=containerd.tar.gz
-
-      containerd.tar.gz (extracted)
-      └── bin
-          ├── ctr
-          ├── containerd-stress
-          ├── containerd-shim-runc-v2
-          ├── containerd-shim-runc-v1
-          ├── containerd-shim
-          └── containerd
-
-        or
-
-      juju attach containerd containerd=containerd-multiarch.tar.gz
-      containerd-multiarch.tar.gz (extracted)
-      ├── containerd-1.6.10-linux-amd64.tar.gz (extracted)
-      │   └── bin
-      │       ├── ctr
-      │       ├── containerd-stress
-      │       ├── containerd-shim-runc-v2
-      │       ├── containerd-shim-runc-v1
-      │       ├── containerd-shim
-      │       └── containerd
-      └── containerd-1.6.10-linux-arm64.tar.gz (extracted)
-          └── bin
-              ├── ctr
-              ├── containerd-stress
-              ├── containerd-shim-runc-v2
-              ├── containerd-shim-runc-v1
-              ├── containerd-shim
-              └── containerd
+      A single arch .deb can also be attached directly:
+      juju attach-resource containerd containerd=containerd-amd64.deb

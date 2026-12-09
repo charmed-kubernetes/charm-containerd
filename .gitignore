@@ -6,3 +6,4 @@ report/
 *.charm
 build-resources.tmp
 containerd-multiarch.tgz
+*.deb

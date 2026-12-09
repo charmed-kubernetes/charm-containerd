@@ -58,7 +58,7 @@ version = 2
         [plugins."io.containerd.grpc.v1.cri".registry.configs."my.registry:port".auth]
           username = "user"
           password = '{"interesting": "json"}'
-        [plugins."io.containerd.grpc.v1.cri".registry.configs."http://db.registry:5000".auth]
+        [plugins."io.containerd.grpc.v1.cri".registry.configs."db.registry:5000".auth]
           username = "user"
           password = "pass"
         [plugins."io.containerd.grpc.v1.cri".registry.configs."my.other.registry".tls]
@@ -66,7 +66,7 @@ version = 2
           cert_file = ""
           key_file  = ""
           insecure_skip_verify = true
-        [plugins."io.containerd.grpc.v1.cri".registry.configs."http://db.registry:5000".tls]
+        [plugins."io.containerd.grpc.v1.cri".registry.configs."db.registry:5000".tls]
           ca_file   = "/known/file/path/ca.crt"
           cert_file = "/known/file/path/cert.crt"
           key_file  = "/known/file/path/cert.key"
