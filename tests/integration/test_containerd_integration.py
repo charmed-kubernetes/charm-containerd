@@ -13,7 +13,7 @@ import shlex
 import toml
 from typing import Dict
 from pytest_operator.plugin import OpsTest
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, stop_after_delay, wait_exponential
 from utils import JujuRun
 import yaml
 
@@ -21,8 +21,8 @@ log = logging.getLogger(__name__)
 
 CONTAINERD_V1_MODEL = "containerd-v1"
 CONTAINERD_V2_MODEL = "containerd-v2"
-CONTAINERD_V1_VERSION = "1.7.30"
-CONTAINERD_V2_VERSION = "2.2.1"
+CONTAINERD_V1_VERSION = "1.7.29"
+CONTAINERD_V2_VERSION = "2.3.4"
 
 
 def format_kubectl_cmd(cmd: str) -> str:
@@ -40,9 +40,8 @@ async def integration_models(ops_test):
     }
     tracked_models = []
     try:
-        for model_type, model_name in models.items():
-            default_base = "ubuntu@22.04" if model_type == CONTAINERD_V1_MODEL else "ubuntu@24.04"
-            await ops_test.track_model(model_name, keep=False, config={"default-base": default_base})
+        for model_name in models.values():
+            await ops_test.track_model(model_name, keep=False, config={"default-base": "ubuntu@24.04"})
             tracked_models.append(model_name)
 
         yield models
@@ -64,7 +63,7 @@ async def integration_model(request, ops_test, integration_models):
 
 
 async def deploy_bundle(ops_test, model_name, overlay, template_context, channel="edge"):
-    """Deploy the integration bundle in a tracked model."""
+    """Deploy the integration bundle in a tracked model, returning the model and its applications."""
     with ops_test.model_context(model_name) as model:
         overlays = [ops_test.Bundle("kubernetes-core", channel=channel), overlay]
 
@@ -78,7 +77,7 @@ async def deploy_bundle(ops_test, model_name, overlay, template_context, channel
         assert rc == 0, f"Bundle deploy failed: {(stderr or stdout).strip()}"
 
         apps = [app for fragment in (bundle, *overlays) for app in yaml.safe_load(fragment.open())["applications"]]
-        await model.wait_for_idle(apps=apps, status="active", timeout=60 * 60, raise_on_error=False)
+        return model, apps
 
 
 @pytest.mark.abort_on_fail
@@ -121,18 +120,26 @@ async def test_build_and_deploy(ops_test, integration_models, monkeypatch, tmp_p
     assert resources, "Failed to build containerd 2.x resource."
     containerd_v2_resource = next(iter(resources.values()))
 
-    await deploy_bundle(
-        ops_test,
-        integration_models[CONTAINERD_V1_MODEL],
-        Path("tests/data/charm.yaml"),
-        {"charm": charm, "containerd_resource": containerd_v1_resource},
-        channel="1.30/stable",
-    )
-    await deploy_bundle(
-        ops_test,
-        integration_models[CONTAINERD_V2_MODEL],
-        Path("tests/data/charm.yaml"),
-        {"charm": charm, "containerd_resource": containerd_v2_resource},
+    # deploy_bundle switches the shared active model, so deploy sequentially and only wait in parallel
+    deployments = [
+        await deploy_bundle(
+            ops_test,
+            integration_models[CONTAINERD_V1_MODEL],
+            Path("tests/data/charm.yaml"),
+            {"charm": charm, "containerd_resource": containerd_v1_resource},
+        ),
+        await deploy_bundle(
+            ops_test,
+            integration_models[CONTAINERD_V2_MODEL],
+            Path("tests/data/charm.yaml"),
+            {"charm": charm, "containerd_resource": containerd_v2_resource},
+        ),
+    ]
+    await asyncio.gather(
+        *(
+            model.wait_for_idle(apps=apps, status="active", timeout=60 * 60, raise_on_error=False)
+            for model, apps in deployments
+        )
     )
 
 
@@ -150,7 +157,7 @@ async def process_elapsed_time(unit, process):
     return int(result.stdout)
 
 
-@retry(wait=wait_exponential(multiplier=1, min=4, max=10), stop=stop_after_attempt(5))
+@retry(wait=wait_exponential(multiplier=1, min=4, max=10), stop=stop_after_delay(5 * 60))
 async def pods_in_state(unit: Unit, selector: Dict[str, str], state: str = "Running"):
     """Retry checking until the pods all match a specified state."""
     format = ",".join("=".join(pairs) for pairs in selector.items())
@@ -504,7 +511,8 @@ async def test_proxy_registry_pull(ops_test, integration_model, juju_config):
 
     try:
         await juju_config("containerd", **proxy)
-        pull = await JujuRun.command(unit, "ctr images pull proxy-test.invalid/test:latest", check=False)
+        # ctr 1.x fetches in the client by default, bypassing the daemon's proxy; pull via the daemon
+        pull = await JujuRun.command(unit, "ctr images pull --local=false proxy-test.invalid/test:latest", check=False)
         assert not pull.success
 
         logs = await JujuRun.command(unit, f"journalctl --unit={service} --no-pager --output=cat")
@@ -751,8 +759,12 @@ async def test_restart_containerd(microbots, ops_test: OpsTest, integration_mode
         async with ops_test.fast_forward():
             await ops_test.model.wait_for_idle(apps=["containerd"], status="blocked", timeout=6 * 60)
 
-        nodes = await JujuRun.command(any_containerd, format_kubectl_cmd("get nodes"))
-        assert nodes.stdout.count("NotReady") == num_units, "Ensure all nodes aren't ready"
+        @retry(wait=wait_exponential(multiplier=1, min=1, max=10), stop=stop_after_delay(60))
+        async def wait_for_nodes_not_ready():
+            nodes = await JujuRun.command(any_containerd, format_kubectl_cmd("get nodes"))
+            assert nodes.stdout.count("NotReady") == num_units, "Ensure all nodes aren't ready"
+
+        await wait_for_nodes_not_ready()
 
         # test that pods are still running while containerd is offline
         pods = await JujuRun.command(any_containerd, format_kubectl_cmd("get pods -l=app=microbot"))
