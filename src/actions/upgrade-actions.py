@@ -18,6 +18,8 @@ from charmhelpers.core.host import service_restart
 
 from charms.reactive import is_state, remove_state
 
+from charms.layer.containerd import PACKAGES, ResourceFailure, installed_packages, installed_version, resource_deb
+
 from reactive.containerd import CONTAINERD_PACKAGE, apt_packages, reinstall_containerd, install_nvidia_drivers
 
 
@@ -25,6 +27,11 @@ class ActionError(Exception):
     """Exception raised for action errors."""
 
     pass
+
+
+def _installed_containerd_version():
+    """Return the version of the installed containerd package, whichever of the supported packages it is."""
+    return next(filter(None, map(installed_version, installed_packages())), "0.not-installed.0")
 
 
 def _gpu_packages():
@@ -48,24 +55,46 @@ def _package_list(containerd, gpu):
     return set(package_list)
 
 
+def _attached_deb(containerd):
+    """Return the attached containerd deb, which reinstall_containerd installs, or None if the resource is empty."""
+    if not containerd:
+        return None
+    try:
+        return resource_deb()
+    except ResourceFailure as e:
+        raise ActionError(str(e)) from e
+
+
+def _report(result, key, available, installed):
+    available, installed = map(PkgVersion, (available, installed))
+    result[f"{key}.available"] = available.version
+    result[f"{key}.installed"] = installed.version
+    result[f"{key}.upgrade-available"] = available > installed
+
+
 def _dry_run(containerd, gpu):
     """Determine if a new package is available."""
     apt_update(fatal=True)
+    deb = _attached_deb(containerd)
     package_list = _package_list(containerd, gpu)
-    search = apt_packages(package_list)
+    # an attached deb pins the target, so apt's candidate isn't what gets installed
+    search = apt_packages(package_list - {CONTAINERD_PACKAGE} if deb else package_list)
     for name in package_list:
-        if name not in search:
+        if name not in search and not (deb and name == CONTAINERD_PACKAGE):
             raise ActionError(f"Package '{name}' not found in apt.")
 
     result = {}
+    if deb:
+        _report(result, CONTAINERD_PACKAGE, deb.version, _installed_containerd_version())
     for name, pkg in search.items():
-        current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
+        if name == CONTAINERD_PACKAGE:
+            current_ver = _installed_containerd_version()
+        elif name in PACKAGES:
+            continue  # wildcard match of another installed containerd package, reported as containerd
+        else:
+            current_ver = pkg.current_ver.ver_str if pkg.current_ver else "0.not-installed.0"
         # there could be a package not install with a current version, assume it needs updating?
-        available, installed = map(PkgVersion, (pkg.version, current_ver))
-        result[f"{name}.available"] = available.version
-        result[f"{name}.installed"] = installed.version
-        result[f"{name}.upgrade-available"] = available > installed
-
+        _report(result, name, pkg.version, current_ver)
     return result
 
 

@@ -31,7 +31,7 @@ jobs:
     needs:
       - lint-unit
       - call-inclusive-naming-check
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -50,18 +50,23 @@ jobs:
           clouds-yaml: ${{ secrets.CLOUDS_YAML }}
           bootstrap-constraints: "arch=amd64 cores=2 mem=4G"
           juju-channel: "3/stable"
-          bootstrap-options: "${{ secrets.JAMMY_BOOTSTRAP_OPTIONS }} --model-default datastore=vsanDatastore --model-default primary-network=VLAN_2763"
+          bootstrap-options: >
+            ${{ vars.VSPHERE_BOOTSTRAP_NOBLE }}
+            ${{ vars.VSPHERE_BOOTSTRAP_VLAN_2763 }}
       - name: Run integration test
-        run: tox -e integration -- --basetemp=/home/ubuntu/pytest --model-config=.github/data/proxy_config.yaml
+        run: timeout --foreground 105m tox -e integration -- --basetemp=/home/ubuntu/pytest --model-config=.github/data/proxy_config.yaml
       - name: Setup Debug Artifact Collection
         if: ${{ failure() }}
         run: mkdir tmp
       - name: Collect Juju Status
         if: ${{ failure() }}
         run: |
-          juju status 2>&1 | tee tmp/juju-status.txt
-          juju-crashdump -s -m controller -a debug-layer -a config -o tmp/
-          mv juju-crashdump-* tmp/ | true
+          juju models 2>&1 | tee tmp/juju-models.txt
+          for model in $(juju models --format=json | jq -r '.models[].name'); do
+            juju status -m "$model" 2>&1 | tee "tmp/juju-status-${model//\//_}.txt"
+            juju-crashdump -s -m "$model" -a debug-layer -a config -o tmp/ || true
+          done
+          mv juju-crashdump-* tmp/ || true
       - name: Upload debug artifacts
         if: ${{ failure() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
