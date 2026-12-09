@@ -4,7 +4,7 @@ applications:
     charm: {{charm}}
     channel: null
     resources:
-      containerd: {{containerd_resource}}
+      containerd: {{containerd_resource|default("0")}}
     options:
       disable-juju-proxy: "true"
   docker-registry:
