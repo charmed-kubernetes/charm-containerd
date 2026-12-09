@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 CONTAINERD_V1_MODEL = "containerd-v1"
 CONTAINERD_V2_MODEL = "containerd-v2"
-CONTAINERD_V1_VERSION = "1.7.29"
+CONTAINERD_V1_VERSION = "1.7.28"
 CONTAINERD_V2_VERSION = "2.3.4"
 
 

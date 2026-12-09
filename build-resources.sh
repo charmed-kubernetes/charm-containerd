@@ -2,15 +2,17 @@
 # Fetch the containerd .deb packages for each arch and bundle them into containerd-multiarch.tgz.
 #
 # Upstream does not publish .debs, so the exact VERSION is looked up through apt (signature and
-# hash verified) in the Ubuntu archive (package `containerd`) first, then in Docker's apt
-# repository (package `containerd.io`). The build fails if neither has VERSION.
+# hash verified) in the Ubuntu archive (package `containerd`) first, then in the Launchpad builds
+# for SERIES (SHA-256 verified, including uploads since superseded in the archive), then in
+# Docker's apt repository (package `containerd.io`). The build fails if none has VERSION.
 #
-# SERIES defaults to stonking (Ubuntu 26.10) for containerd 2.3.x; its .deb also installs on
-# jammy and noble. DOCKER_SERIES defaults to jammy for fallback lookups.
+# SERIES defaults to noble, whose last containerd 1.7.x (1.7.28) was superseded by 2.x and is
+# only on Launchpad; its .deb also installs on jammy. DOCKER_SERIES defaults to jammy for
+# fallback lookups.
 
 set -eux
-VERSION="${VERSION:-1.7.36}"
-SERIES="${SERIES:-stonking}"
+VERSION="${VERSION:-1.7.28}"
+SERIES="${SERIES:-noble}"
 DOCKER_SERIES="${DOCKER_SERIES:-jammy}"
 ARCH="${ARCH:-amd64 arm64}"
 
@@ -42,6 +44,29 @@ fetch_deb() {
     apt-get "${apt[@]}" download "$package=$version" || exit 1
 }
 
+# fetch_lp <arch>: download the newest containerd=VERSION-* built for SERIES on Launchpad into $PWD
+fetch_lp() {
+    local arch="$1" lp="https://api.launchpad.net/devel/ubuntu"
+    local json versions pub
+    json="$(wget -q -O- "$lp/+archive/primary?ws.op=getPublishedBinaries&binary_name=containerd&exact_match=true&distro_arch_series=$lp/$SERIES/$arch&ws.size=300")" || exit 1
+    versions="$(python3 -c '
+import json, sys
+v = sys.argv[1]
+for e in json.load(sys.stdin)["entries"]:
+    ver = e["binary_package_version"]
+    if (ver.startswith(v + "-") or ver.startswith(v + "+")) and e["pocket"] != "Proposed" \
+            and e["status"] in ("Published", "Superseded"):
+        print(ver, e["self_link"])
+' "$VERSION" <<< "$json")" || exit 1
+    pub="$(sort -V <<< "$versions" | tail -n1)"
+    [ -n "$pub" ] || return 1
+    local meta
+    meta="$(wget -q -O- "${pub#* }?ws.op=binaryFileUrls&include_meta=true" \
+        | python3 -c 'import json, sys; f = json.load(sys.stdin)[0]; print(f["sha256"], f["url"])')" || exit 1
+    wget -q "${meta#* }" || exit 1
+    echo "${meta%% *}  $(basename "${meta#* }")" | sha256sum -c || exit 1
+}
+
 for arch in $ARCH; do
     case "$arch" in
         amd64) mirror="https://archive.ubuntu.com/ubuntu" ;;
@@ -59,6 +84,7 @@ $ubuntu $SERIES-security main universe"
     mkdir "$temp_dir/$arch"
     (cd "$temp_dir/$arch"
      fetch_deb "$arch" ubuntu "$ubuntu_sources" containerd ||
+         fetch_lp "$arch" ||
          fetch_deb "$arch" docker "$docker_sources" containerd.io)
     mv "$temp_dir/$arch"/*.deb "$temp_dir/debs/containerd-$arch.deb"
 done
